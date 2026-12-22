@@ -1,4 +1,4 @@
-streamlit
+streamlit>=1.52
 pandas
-dhanhq
+dhanhq>=2.1
 plotly
