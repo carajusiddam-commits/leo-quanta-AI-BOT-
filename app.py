@@ -689,6 +689,15 @@ def load_contracts(index: str) -> pd.DataFrame:
     }).reset_index(drop=True)
 
 
+def expiries_from(contracts: pd.DataFrame, day: date) -> list:
+    return sorted(e for e in contracts["expiry"].unique() if e >= day)[:8]
+
+
+def default_expiry(expiries: list, day: date) -> date:
+    """On expiry day use next week's contract, not the one that ends that day."""
+    return next((e for e in expiries if e > day), expiries[0])
+
+
 def dhan_error(res) -> str:
     remarks = res.get("remarks") if isinstance(res, dict) else res
     if isinstance(remarks, dict):
@@ -797,8 +806,9 @@ class DayFeed:
     and Dhan's own candles again after each minute closes.
     """
 
-    def __init__(self, data: DhanData, index: str, day: date, each_side: int):
+    def __init__(self, data: DhanData, index: str, day: date, each_side: int, expiry: date | None = None):
         self.data, self.index, self.day, self.each_side = data, index, day, each_side
+        self.wanted_expiry = expiry
         self.segment = INDEXES[index]["segment"]
         self.expiry = self.lot_size = self.updated_at = None
         self.ids, self.sides, self.prev, self.minute = {}, {}, {}, {}
@@ -817,13 +827,10 @@ class DayFeed:
         spot = [c for c in self.data.candles(info["id"], "IDX_I", "INDEX", since, self.day) if c.time.date() == self.day]
         if not spot:
             raise RuntimeError(f"No {self.index} candles for {self.day:%d %b %Y} yet. It may be a market holiday.")
-        later = sorted(e for e in contracts["expiry"].unique() if e >= self.day)
+        later = expiries_from(contracts, self.day)
         if not later:
             raise RuntimeError(f"No {self.index} option contracts found in Dhan's instrument list.")
-        self.expiry = later[0]
-        if (self.expiry - self.day).days >= 7:
-            raise RuntimeError("That week's option contracts have expired, so Dhan no longer lists them. "
-                               f"Pick a date within 6 days before {self.expiry:%d %b %Y}.")
+        self.expiry = self.wanted_expiry if self.wanted_expiry in later else default_expiry(later, self.day)
         step = info["step"]
         atm = round(spot[0].open / step) * step
         near = contracts[(contracts["expiry"] == self.expiry) & (contracts["strike"] % step == 0)
@@ -1051,6 +1058,18 @@ with st.sidebar:
     with st.expander("⚙️ Scanner", expanded=True):
         index_choice = st.selectbox("Index", ["NIFTY", "SENSEX"])
         scan_date = st.date_input("Scan Date", value=now_ist().date())
+        try:
+            with st.spinner("Loading expiry list..."):
+                expiries = expiries_from(load_contracts(index_choice), scan_date)
+        except Exception as e:
+            expiries = []
+            st.caption(f"Expiry list did not load: {e}")
+        expiry_choice = None
+        if expiries:
+            expiry_choice = st.selectbox(
+                "Expiry (same as your TradingView chart)", expiries,
+                index=expiries.index(default_expiry(expiries, scan_date)),
+                format_func=lambda d: f"{d:%d %b %Y}", key=f"expiry_{index_choice}_{scan_date}")
         timeframe = st.selectbox("Candle (minutes)", [1, 2, 3, 5], index=1)
         price_min = st.number_input("Min option price (₹)", value=110, step=10)
         price_max = st.number_input("Max option price (₹)", value=210, step=10)
@@ -1163,7 +1182,7 @@ def live_panel():
         st.info(f"Waiting for the first candle. Strikes are selected at 9:16. Time now: {now:%H:%M:%S}")
         return
 
-    signature = (dhan_client_id, dhan_access_token, index_choice, scan_date, each_side)
+    signature = (dhan_client_id, dhan_access_token, index_choice, scan_date, each_side, expiry_choice)
     feed = st.session_state.get("feed")
     if st.button("🔄 Reload full day"):
         st.session_state.pop("scan_failed", None)
@@ -1176,7 +1195,8 @@ def live_panel():
         try:
             with st.spinner("Loading the day's candles for CE and PE strikes (about 20 seconds)..."):
                 drop_feed()
-                feed = DayFeed(DhanData(dhan_client_id, dhan_access_token), index_choice, scan_date, each_side)
+                feed = DayFeed(DhanData(dhan_client_id, dhan_access_token), index_choice, scan_date, each_side,
+                               expiry_choice)
                 feed.load(load_contracts(index_choice))
         except Exception as e:
             st.session_state["scan_failed"] = (signature, time.time(), str(e))
@@ -1195,6 +1215,8 @@ def live_panel():
     checked = list(feed.sides.values())
     st.caption(f"{status} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles • "
                f"Checked every time: CE {checked.count('CE')} strikes, PE {checked.count('PE')} strikes")
+    if (feed.expiry - scan_date).days > 7:
+        st.warning(f"These are {feed.expiry:%d %b %Y} contracts. Make sure your TradingView chart shows the same expiry.")
     if feed.error and time.monotonic() - feed.error_at < 15:
         st.error(feed.error)
     if feed.failed:
@@ -1227,6 +1249,23 @@ def live_panel():
         st.info("No entry yet.")
     else:
         render_trade_log_html(trades)
+
+    st.markdown('<div class="lq-section-header"><span class="lq-section-title">🔍 Check one strike (compare with its TradingView chart)</span></div>', unsafe_allow_html=True)
+    pick = st.selectbox("Strike", sorted(view), index=None, placeholder="Choose a strike, for example 25650 PE", key="check_strike")
+    if pick:
+        side, prev, bars, unfinished = view[pick]
+        own = run_strike(bars, prev, rules, pick, side, unfinished)
+        st.caption(f"All signals of {pick}, expiry {feed.expiry:%d %b %Y}. "
+                   "No price filter and no one-strike-per-side rule here.")
+        if own:
+            render_trade_log_html(pd.DataFrame([t.row() for t in own]))
+        else:
+            st.info("No entry on this strike.")
+        st.caption("Levels: " + "  •  ".join(f"{name} {value:.2f}" for name, value in levels(*prev).items()))
+        with st.expander("First 15 candles"):
+            st.dataframe(pd.DataFrame([{"Time": f"{b.time:%H:%M}", "Open": b.open, "High": b.high,
+                                        "Low": b.low, "Close": b.close} for b in bars[:15]]),
+                         hide_index=True, width="stretch")
 
     rows, level_rows = [], []
     for label, (side, prev, bars, _) in view.items():
