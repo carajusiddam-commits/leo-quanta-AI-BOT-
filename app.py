@@ -1070,7 +1070,7 @@ with st.sidebar:
                 "Expiry (same as your TradingView chart)", expiries,
                 index=expiries.index(default_expiry(expiries, scan_date)),
                 format_func=lambda d: f"{d:%d %b %Y}", key=f"expiry_{index_choice}_{scan_date}")
-        timeframe = st.selectbox("Candle (minutes)", [1, 2, 3, 5], index=1)
+        timeframe = st.selectbox("Candle (minutes)", [1, 2, 3, 5], index=0)
         price_min = st.number_input("Min option price (₹)", value=110, step=10)
         price_max = st.number_input("Max option price (₹)", value=210, step=10)
         each_side = st.slider("Strikes searched each side", 6, 20, 12)
@@ -1244,6 +1244,7 @@ def live_panel():
     )
 
     title = "📝 Paper Trade Log" if active_mode == "PAPER" else "📜 Signal Log"
+    title += f" • {timeframe}-min candles • {feed.expiry:%d %b} expiry"
     st.markdown(f'<div class="lq-section-header"><span class="lq-section-title">{title}</span></div>', unsafe_allow_html=True)
     if trades.empty:
         st.info("No entry yet.")
