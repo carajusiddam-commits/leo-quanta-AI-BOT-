@@ -1,5 +1,14 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from datetime import datetime, timedelta
+from html import escape
+from pathlib import Path
+import hashlib
+import hmac
+import re
+import secrets
+import sqlite3
+import time
 import pandas as pd
 import streamlit as st
 from dhanhq import DhanContext, dhanhq
@@ -10,6 +19,351 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+# =============================================================================
+# LOGIN GATE:  open link -> login page -> Dhan credentials -> dashboard
+# =============================================================================
+USERS_DB = Path(__file__).with_name("lq_users.db")
+COOKIE_NAME = "lq_session"
+KEEP_SECONDS = 7 * 24 * 3600          # "Keep session active" lasts 7 days
+MAX_FAILS, LOCK_SECONDS = 5, 300      # 5 wrong tries -> wait 5 minutes
+
+AUTH_CSS = """
+<style>
+#MainMenu, footer, [data-testid="stDecoration"], [data-testid="stAppDeployButton"], [data-testid="InputInstructions"] { display: none !important; }
+header[data-testid="stHeader"] { background: transparent !important; }
+.stApp { background: linear-gradient(135deg, #F8FAFC 0%, #EEF2F8 100%) !important; }
+[data-testid="stMainBlockContainer"] { max-width: 1448px; padding: 3.5rem 24px 1.5rem 24px; }
+
+/* left hero panel */
+.lq-hero { background: linear-gradient(160deg, #08183A 0%, #0D2557 55%, #123C82 100%); border: 1px solid #56617A;
+    border-radius: 24px; padding: 40px 40px; min-height: 645px; box-shadow: 0 18px 45px rgba(15, 23, 42, 0.18); color: #FFFFFF; }
+.lq-hero .badge { display: inline-block; padding: 8px 22px; border-radius: 999px; border: 1px solid rgba(229, 193, 88, 0.45);
+    background: rgba(229, 193, 88, 0.12); color: #F3D27E; font-size: 14px; font-weight: 700; letter-spacing: 0.08em; }
+.lq-hero .headline { margin: 52px 0 22px 0; font-size: clamp(32px, 3.1vw, 52px); font-weight: 800; line-height: 1.27; letter-spacing: -0.01em; color: #FFFFFF; }
+.lq-hero .headline span { display: block; color: #E5C158; }
+.lq-hero .tagline { font-size: 19px; color: #D5DEEE; margin-bottom: 28px; }
+.lq-hero .chips { display: flex; flex-wrap: wrap; gap: 15px; margin-bottom: 30px; }
+.lq-hero .signal { padding: 13px 18px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06); font-size: 14px; color: #E8EEF8; }
+.lq-hero .bull { color: #34D399; font-weight: 700; } .lq-hero .bear { color: #FB7185; font-weight: 700; }
+.lq-hero .principles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 15px; }
+.lq-hero .principle { padding: 18px; border-radius: 16px; border: 1px solid rgba(229, 193, 88, 0.26); background: rgba(255, 255, 255, 0.05); }
+.lq-hero .principle small { display: block; color: #E5C158; font-size: 13px; font-weight: 700; letter-spacing: 0.08em; margin-bottom: 8px; }
+.lq-hero .principle b { font-size: 18px; color: #FFFFFF; }
+
+/* right side cards */
+.lq-welcome { background: #FFFFFF; border-radius: 24px; padding: 38px 35px 46px 35px; box-shadow: 0 12px 34px rgba(15, 23, 42, 0.08); }
+.lq-welcome .row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+.lq-welcome .brand { font-size: 19px; font-weight: 800; letter-spacing: 0.04em; color: #0B1F4B; }
+.lq-welcome .secure { font-size: 13px; font-weight: 700; color: #1D4ED8; background: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 999px; padding: 5px 13px; }
+.lq-welcome .title { font-size: 30px; font-weight: 800; color: #0B1F4B; line-height: 1.3; }
+.lq-welcome .sub { font-size: 16px; color: #64748B; margin-top: 8px; }
+
+/* widgets: fixed light colours, also when the device uses dark mode */
+[data-testid="stTabs"] [role="tablist"] { gap: 26px; }
+[data-testid="stTabs"] [role="tablist"]::after { background: #E2E8F0 !important; }
+[data-testid="stTabs"] [role="tab"] p { color: #1E293B; font-size: 16px; }
+[data-testid="stTabs"] [role="tab"][aria-selected="true"] p { color: #C0394B; }
+.react-aria-SelectionIndicator { background: #C0394B !important; }
+[data-testid="stForm"] { border: 1px solid #DCE3EC; border-radius: 12px; padding: 24px 19px 19px 19px; }
+[data-testid="stForm"] [data-testid="stVerticalBlock"] { gap: 1.4rem; }
+[data-testid="stForm"] label p { color: #1E293B !important; font-size: 16px; }
+[data-testid="stTextInputRootElement"] { background: #F8FAF9 !important; border: 1px solid #D8DEE8 !important; border-radius: 12px !important; min-height: 50px; }
+[data-testid="stTextInputRootElement"]:focus-within { border-color: #1D4ED8 !important; }
+[data-testid="stTextInputRootElement"] * { background-color: transparent !important; }
+[data-testid="stTextInputRootElement"] input { color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; caret-color: #0F172A; font-size: 16px; padding-left: 15px; }
+[data-testid="stTextInputRootElement"] input::placeholder { color: #8A94A6 !important; -webkit-text-fill-color: #8A94A6 !important; }
+[data-testid="stTextInputRootElement"] button, [data-testid="stTextInputRootElement"] svg { color: #334155 !important; }
+[data-testid="stFormSubmitButton"] button { width: 100%; min-height: 54px; border-radius: 14px; border: 1px solid #C9A54A !important;
+    background: linear-gradient(100deg, #0B2259 0%, #1D4ED8 100%) !important; box-shadow: 0 8px 20px rgba(29, 78, 216, 0.24); }
+[data-testid="stFormSubmitButton"] button p { color: #FFFFFF !important; font-size: 16px; font-weight: 600; }
+.st-key-lq_logout button { background: #FFFFFF !important; border: 1px solid #CBD5E1 !important; }
+.st-key-lq_logout button p { color: #334155 !important; }
+.lq-msg { border-radius: 10px; padding: 11px 14px; font-size: 14px; margin-top: 6px; }
+.lq-msg.error { background: #FEF2F2; border: 1px solid #FECACA; color: #991B1B; }
+.lq-msg.ok { background: #ECFDF5; border: 1px solid #A7F3D0; color: #065F46; }
+
+.lq-footer { border-top: 1px solid #E2E8F0; margin-top: 30px; padding-top: 22px; text-align: center; }
+.lq-footer b { display: block; font-size: 14px; letter-spacing: 0.1em; color: #0B1F4B; margin-bottom: 9px; }
+.lq-footer span { font-size: 15px; color: #475569; }
+@media (max-width: 640px) { .lq-hero { min-height: 0; padding: 26px 20px; } .lq-hero .headline { margin-top: 28px; }
+    .lq-hero .principles { grid-template-columns: 1fr; } }
+</style>
+"""
+
+HERO_HTML = """
+<div class="lq-hero">
+  <div class="badge">⚡ LEO QUANTA • INSTITUTIONAL ALGO SUITE</div>
+  <div class="headline">TRADE SMARTER.<span>TRADE WITH DISCIPLINE.</span></div>
+  <div class="tagline">Intelligent Trading. Automated Execution. Capital Protection.</div>
+  <div class="chips">
+    <div class="signal"><span class="bull">▲ BULL BREAKOUT</span> • Precision Momentum</div>
+    <div class="signal"><span class="bear">▼ BEAR REJECTION</span> • Risk-Controlled Exits</div>
+  </div>
+  <div class="principles">
+    <div class="principle"><small>PRINCIPLE 01</small><b>Trade Less.</b></div>
+    <div class="principle"><small>PRINCIPLE 02</small><b>Wait More.</b></div>
+    <div class="principle"><small>PRINCIPLE 03</small><b>Protect Capital.</b></div>
+  </div>
+</div>
+"""
+
+FOOTER_HTML = """
+<div class="lq-footer">
+  <b>TRADE LESS • WAIT MORE • PROTECT CAPITAL</b>
+  <span>LEO QUANTA | Intelligent Trading Ecosystem • © 2026 LEO QUANTA. All rights reserved.</span>
+</div>
+"""
+
+
+def welcome_card(badge: str, title: str, subtitle: str) -> str:
+    return (
+        f'<div class="lq-welcome"><div class="row"><span class="brand">LEO QUANTA</span><span class="secure">{badge}</span></div>'
+        f'<div class="title">{title}</div><div class="sub">{subtitle}</div></div>'
+    )
+
+
+def show_message(text: str, kind: str = "error"):
+    st.html(f'<div class="lq-msg {kind}">{escape(text)}</div>')
+
+
+def app_secret(name: str) -> str:
+    try:
+        return str(st.secrets.get(name, ""))
+    except Exception:  # no secrets.toml yet
+        return ""
+
+
+@contextmanager
+def users_db():
+    con = sqlite3.connect(USERS_DB, timeout=10)
+    try:
+        with con:  # commits on success
+            con.execute("CREATE TABLE IF NOT EXISTS users (user_id TEXT PRIMARY KEY COLLATE NOCASE, salt BLOB, pw_hash BLOB)")
+            con.execute("CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT, expires REAL)")
+            yield con
+    finally:
+        con.close()
+
+
+def hash_password(password: str, salt: bytes) -> bytes:
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600_000)
+
+
+def same_text(a: str, b: str) -> bool:
+    return hmac.compare_digest(a.encode(), b.encode())
+
+
+@st.cache_resource
+def failed_attempts() -> dict:
+    return {}
+
+
+def is_locked(key: str) -> bool:
+    recent = [t for t in failed_attempts().get(key, []) if time.time() - t < LOCK_SECONDS]
+    failed_attempts()[key] = recent
+    return len(recent) >= MAX_FAILS
+
+
+def note_failure(key: str):
+    failed_attempts().setdefault(key, []).append(time.time())
+
+
+def check_login(user_id: str, password: str):
+    """Returns the stored user ID when the password is right, else None."""
+    admin_id, admin_pw = app_secret("ADMIN_USER_ID"), app_secret("ADMIN_PASSWORD")
+    if admin_id and admin_pw and user_id.lower() == admin_id.lower():
+        return admin_id if same_text(password, admin_pw) else None
+    with users_db() as con:
+        row = con.execute("SELECT user_id, salt, pw_hash FROM users WHERE user_id = ?", (user_id,)).fetchone()
+    if row and hmac.compare_digest(hash_password(password, row[1]), row[2]):
+        return row[0]
+    return None
+
+
+def register_user(user_id: str, password: str, confirm: str, invite: str):
+    """Creates the user. Returns an error message, or None on success."""
+    code = app_secret("INVITE_CODE")
+    if not code:
+        return "Registration is closed. Add INVITE_CODE in the app secrets to open it."
+    if is_locked("invite-code"):
+        return "Too many wrong invite codes. Try again in 5 minutes."
+    if not same_text(invite, code):
+        note_failure("invite-code")
+        return "Wrong invite code."
+    if not re.fullmatch(r"[A-Za-z0-9._-]{3,32}", user_id):
+        return "User ID must be 3-32 characters: letters, numbers, dot, underscore or hyphen."
+    if len(password) < 8:
+        return "Password must be at least 8 characters."
+    if password != confirm:
+        return "The two passwords do not match."
+    if user_id.lower() == app_secret("ADMIN_USER_ID").lower():
+        return "This User ID is already taken."
+    salt = secrets.token_bytes(16)
+    try:
+        with users_db() as con:
+            con.execute("INSERT INTO users VALUES (?, ?, ?)", (user_id, salt, hash_password(password, salt)))
+    except sqlite3.IntegrityError:
+        return "This User ID is already taken."
+    return None
+
+
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def start_session(user_id: str, keep: bool):
+    st.session_state["lq_user"] = user_id
+    if keep:
+        token = secrets.token_urlsafe(32)
+        with users_db() as con:
+            con.execute("DELETE FROM sessions WHERE expires < ?", (time.time(),))
+            con.execute("INSERT INTO sessions VALUES (?, ?, ?)", (token_hash(token), user_id, time.time() + KEEP_SECONDS))
+        st.session_state["lq_token_hash"] = token_hash(token)
+        st.session_state["lq_cookie"] = (token, KEEP_SECONDS)
+
+
+def restore_session():
+    """Signs the user back in after a page refresh, if the saved cookie is still valid."""
+    token = st.context.cookies.get(COOKIE_NAME)
+    if not token:
+        return
+    with users_db() as con:
+        row = con.execute("SELECT user_id FROM sessions WHERE token_hash = ? AND expires > ?", (token_hash(token), time.time())).fetchone()
+    if row:
+        st.session_state["lq_user"] = row[0]
+        st.session_state["lq_token_hash"] = token_hash(token)
+
+
+def sync_cookie():
+    """Writes or clears the keep-session cookie in the browser."""
+    pending = st.session_state.pop("lq_cookie", None)
+    if pending is None:
+        return
+    token, max_age = pending
+    st.html(
+        f"<script>document.cookie = '{COOKIE_NAME}={token}; Path=/; Max-Age={max_age}; SameSite=Lax'"
+        " + (location.protocol === 'https:' ? '; Secure' : '');</script>",
+        unsafe_allow_javascript=True,
+    )
+
+
+def disconnect_dhan():
+    for key in ("dhan_client_id", "dhan_access_token", "paper_orders", "real_orders"):
+        st.session_state.pop(key, None)
+    st.session_state["real_trade_on"] = False
+    st.session_state["paper_trade_on"] = True
+
+
+def logout():
+    saved = st.session_state.pop("lq_token_hash", None)
+    if saved:
+        with users_db() as con:
+            con.execute("DELETE FROM sessions WHERE token_hash = ?", (saved,))
+    st.session_state.pop("lq_user", None)
+    disconnect_dhan()
+    st.session_state["lq_cookie"] = ("", 0)
+
+
+def verify_dhan(client_id: str, access_token: str):
+    """Returns None when Dhan accepts the credentials, else an error message."""
+    if not client_id or not access_token:
+        return "Enter both the Client ID and the Access Token."
+    try:
+        res = dhanhq(DhanContext(client_id, access_token)).get_fund_limits()
+    except Exception as e:
+        return f"Could not reach Dhan: {e}"
+    if isinstance(res, dict) and res.get("status") == "success":
+        return None
+    remarks = res.get("remarks") if isinstance(res, dict) else res
+    if isinstance(remarks, dict):
+        remarks = remarks.get("error_message") or remarks.get("error_type")
+    return f"Dhan did not accept these details ({remarks or 'no reason given'}). If the token has expired, generate a new one in Dhan."
+
+
+def render_login_page():
+    st.html(AUTH_CSS)
+    left, right = st.columns([1.16, 1], gap="large")
+    with left:
+        st.html(HERO_HTML)
+    with right:
+        st.html(welcome_card("🔒 SECURE ACCESS", "Welcome Back!", "Access your intelligent trading dashboard."))
+        login_tab, register_tab = st.tabs(["🔑 Login", "📝 Register New User"])
+        with login_tab:
+            with st.form("lq_login_form"):
+                user_id = st.text_input("User ID", placeholder="Enter your User ID", autocomplete="username").strip()
+                password = st.text_input("Password", type="password", placeholder="Enter your Password", autocomplete="current-password")
+                keep = st.checkbox("Keep session active on this device", value=True)
+                submitted = st.form_submit_button("LOGIN", width="stretch")
+            if submitted:
+                key = user_id.lower()
+                if not user_id or not password:
+                    show_message("Enter your User ID and Password.")
+                elif is_locked(key):
+                    show_message("Too many wrong attempts. Try again in 5 minutes.")
+                else:
+                    found = check_login(user_id, password)
+                    if found:
+                        failed_attempts().pop(key, None)
+                        start_session(found, keep)
+                        st.rerun()
+                    note_failure(key)
+                    show_message("Wrong User ID or Password.")
+        with register_tab:
+            with st.form("lq_register_form"):
+                new_id = st.text_input("New User ID", placeholder="Choose a User ID", autocomplete="off").strip()
+                new_pw = st.text_input("New Password", type="password", placeholder="At least 8 characters", autocomplete="new-password")
+                confirm = st.text_input("Confirm Password", type="password", placeholder="Type the password again", autocomplete="new-password")
+                invite = st.text_input("Invite Code", type="password", placeholder="Ask the app owner", autocomplete="off")
+                registered = st.form_submit_button("REGISTER", width="stretch")
+            if registered:
+                error = register_user(new_id, new_pw, confirm, invite)
+                if error:
+                    show_message(error)
+                else:
+                    show_message("Account created. Open the Login tab and sign in.", "ok")
+    st.html(FOOTER_HTML)
+
+
+def render_dhan_page():
+    st.html(AUTH_CSS)
+    _, middle, _ = st.columns([1, 1.25, 1])
+    with middle:
+        st.html(welcome_card("STEP 2 OF 2", "Connect your Dhan account", "Used for this session only. Never saved to disk."))
+        with st.form("lq_dhan_form"):
+            client_id = st.text_input("Dhan Client ID", type="password", placeholder="Enter your Dhan Client ID", autocomplete="off").strip()
+            access_token = st.text_input("Dhan Access Token", type="password", placeholder="Paste your Access Token", autocomplete="off").strip()
+            connect = st.form_submit_button("CONNECT DHAN", width="stretch")
+        if connect:
+            with st.spinner("Checking with Dhan..."):
+                error = verify_dhan(client_id, access_token)
+            if error:
+                show_message(error)
+            else:
+                st.session_state["dhan_client_id"] = client_id
+                st.session_state["dhan_access_token"] = access_token
+                st.rerun()
+        st.button("Logout", key="lq_logout", on_click=logout)
+    st.html(FOOTER_HTML)
+
+
+def login_gate():
+    """Stops the script here until the user is signed in and Dhan is connected."""
+    if "lq_user" not in st.session_state:
+        restore_session()
+    # sync_cookie() goes after each page, so that it never shifts the widgets above it
+    if "lq_user" not in st.session_state:
+        render_login_page()
+        sync_cookie()
+        st.stop()
+    if "dhan_access_token" not in st.session_state:
+        render_dhan_page()
+        sync_cookie()
+        st.stop()
+
+
+login_gate()
 
 # =============================================================================
 # 0. DARK-NAVY TERMINAL THEME (NO FLASHING)
@@ -419,9 +773,12 @@ def render_trade_log_html(df: pd.DataFrame):
 # =============================================================================
 with st.sidebar:
     st.markdown('<div class="sidebar-brand"><div class="sidebar-brand-title">LEO QUANTA ⚡</div><div class="sidebar-brand-sub">Auto-Trading Bot</div></div>', unsafe_allow_html=True)
-    with st.expander("🔑 DhanHQ Credentials", expanded=True):
-        dhan_client_id = st.text_input("Dhan Client ID", type="password")
-        dhan_access_token = st.text_input("Dhan Access Token", type="password")
+    dhan_client_id = st.session_state["dhan_client_id"]
+    dhan_access_token = st.session_state["dhan_access_token"]
+    with st.expander("👤 Account", expanded=True):
+        st.caption(f"User: **{st.session_state['lq_user']}**  •  Dhan: ••••{dhan_client_id[-4:]}")
+        st.button("Change Dhan credentials", on_click=disconnect_dhan, width="stretch")
+        st.button("Logout", on_click=logout, width="stretch")
     with st.expander("⚙️ Scanner & ATM Settings", expanded=True):
         index_choice = st.selectbox("Index", ["NIFTY", "SENSEX"])
         lot_size = 65 if index_choice == "NIFTY" else 20
