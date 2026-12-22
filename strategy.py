@@ -1,216 +1,218 @@
-import pandas as pd
+"""LEO QUANTA strategy rules. No Streamlit or Dhan code here.
+
+A candle is (time "HH:MM", open, high, low, close). The same engine reads closed
+candles (past day) and the still-forming candle (live market, many times a minute).
+"""
+from dataclasses import dataclass
 
 
-def compute_pivots(ph: float, pl: float, pc: float) -> list[float]:
+@dataclass(frozen=True)
+class Settings:
+    lot_size: int = 65
+    risk_per_trade: float = 2500.0
+    target_amount: float = 10000.0
+    first_candle_max: float = 30.0   # 9:15 candle bigger than this is skipped
+    wait_candles: int = 1            # 1 = only the very next candle after the day-low candle may enter
+    max_sl_pct: float = 10.0
+    max_sweep_depth: float = 15.0
+    min_buffer: float = 5.0
+    cooldown_candles: int = 5
+    sl_cooldown_pct: float = 5.0
+    weak_move_pct: float = 1.0
+    require_green: bool = True
+    price_min: float = 110.0         # option price must be in this range at entry, any time of day
+    price_max: float = 210.0
+
+
+def compute_pivots(ph, pl, pc):
     p = (ph + pl + pc) / 3.0
     return [p, 2 * p - pl, p + (ph - pl), 2 * p - ph, p - (ph - pl), pl - 2 * (ph - p), pc, pc / 2.0]
 
 
-def find_swept_pivot_above_low(low_val: float, pivots: list[float], max_sweep_depth: float):
-    found, best_dist = None, max_sweep_depth + 1.0
-    for lvl in pivots:
-        if lvl is not None and low_val < lvl:
-            dist = lvl - low_val
-            if dist <= max_sweep_depth and dist < best_dist:
-                best_dist, found = dist, lvl
-    return found
+def find_swept_pivot_above_low(low, pivots, max_depth):
+    above = [lvl for lvl in pivots if low < lvl <= low + max_depth]
+    return min(above) if above else None
 
 
-def has_clean_clearance_above_pivot(low_val: float, pivots: list[float], min_buffer: float) -> bool:
-    nearest_below = None
-    for lvl in pivots:
-        if lvl is not None and lvl <= low_val:
-            nearest_below = lvl if nearest_below is None else max(nearest_below, lvl)
-    return nearest_below is None or (low_val - nearest_below) >= min_buffer
+def has_clean_clearance(low, pivots, min_buffer):
+    below = [lvl for lvl in pivots if lvl <= low]
+    return not below or low - max(below) >= min_buffer
 
 
-def init_strike_state(prev_high: float, prev_low: float, prev_close: float) -> dict:
-    return {
-        "last_ts": "",
-        "bar_index": -1,
-        "pivots": compute_pivots(prev_high, prev_low, prev_close),
-        "day_low": None,
-        "low_bar_high": None,
-        "low_bar": None,
-        "swept_pivot": None,
-        "confirmed": False,
-        "trade_active": False,
-        "entry_count": 0,
-        "cooldown_counter": 0,
-        "sl_cooldown_level": None,
-        "entry_level": None,
-        "effective_sl": None,
-        "target_price": None,
-        "calc_lots": 0,
-        "calc_qty": 0,
-        "exact_risk": 0.0,
-        "potential_profit": 0.0,
-        "max_active_high": None,
-        "entry_time": None,
-        "entry_mode": "",
-        "closed_trades": [],
-    }
+class StrikeEngine:
+    def __init__(self, label, side, prev_ohlc, settings: Settings):
+        self.label, self.side, self.cfg = label, side, settings
+        self.pivots = compute_pivots(*prev_ohlc) if prev_ohlc else []
+        self.time = None
+        self.bar = None
+        self.index = -1
+        self.day_low = self.low_high = self.low_index = self.swept = None
+        self.confirmed = False
+        self.trade = None
+        self.closed = []
+        self.entry_count = self.cooldown = 0
+        self.sl_cooldown_level = None
+        self.just_entered = False
+        self.first_skipped = False
+
+    def set_previous_day(self, ohlc):
+        """Pivots can arrive later, when a far strike first comes near the price range."""
+        if not ohlc:
+            return
+        self.pivots = compute_pivots(*ohlc)
+        if self.day_low is not None:
+            self.swept = find_swept_pivot_above_low(self.day_low, self.pivots, self.cfg.max_sweep_depth)
+
+    # ---- one candle update -------------------------------------------------
+    def update(self, bar, live=False):
+        t, o, h, l, c = bar
+        self.just_entered = False
+        if t != self.time:
+            self._close_previous_candle()
+            self.time = t
+            self.index += 1
+            if self.entry_count > 0 and self.cooldown > 0:
+                self.cooldown -= 1
+            elif self.entry_count == 0:
+                self.cooldown, self.sl_cooldown_level = 0, None
+        self.bar = bar
+
+        # Rule 3: the 9:15 candle is judged only after it closes; a big one is ignored.
+        if t == "09:15":
+            if not live:
+                self._first_candle(bar)
+            return
+        cfg = self.cfg
+        if self.trade:
+            self._check_exit(bar, live)
+        if self.entry_count > 0 and self.sl_cooldown_level is not None and l <= self.sl_cooldown_level:
+            self.sl_cooldown_level = None
+        if not self.trade:
+            if self.day_low is None or l < self.day_low:
+                self._set_low(l, h)
+            elif self.low_index == self.index:
+                self.low_high = h  # the day-low candle is still forming
+        self._check_entry(t, o, h, l, c)
+
+    def _first_candle(self, bar):
+        _, _, h, l, _ = bar
+        if h - l > self.cfg.first_candle_max:
+            self.first_skipped = True
+        else:
+            self._set_low(l, h)
+
+    def _close_previous_candle(self):
+        if self.time is None:
+            return
+        # a 9:15 candle that was only seen while forming is applied now
+        if self.time == "09:15" and self.day_low is None and not self.first_skipped:
+            self._first_candle(self.bar)
+        if (not self.trade and not self.confirmed and self.low_index is not None
+                and self.index - self.low_index >= self.cfg.wait_candles):
+            self.confirmed, self.low_high = True, None  # waited long enough: need a new day low
+            if self.entry_count == 0:
+                self.cooldown, self.sl_cooldown_level = 0, None
+
+    def _set_low(self, low, high):
+        self.day_low, self.low_high, self.low_index, self.confirmed = low, high, self.index, False
+        self.swept = find_swept_pivot_above_low(low, self.pivots, self.cfg.max_sweep_depth)
+
+    # Rule 2: after the day-low candle, price going above that candle's high is the entry.
+    def _check_entry(self, t, o, h, l, c):
+        cfg = self.cfg
+        if self.trade or self.confirmed or self.low_high is None or l < self.day_low:
+            return
+        if not 1 <= self.index - self.low_index <= cfg.wait_candles:
+            return
+        if self.entry_count and (self.cooldown or self.sl_cooldown_level is not None):
+            return
+        if cfg.require_green and not c > o:
+            return
+        level = self.low_high
+        if self.swept is not None:          # pivot sweep: also reclaim the pivot
+            level = max(level, self.swept)
+            if not (h > level and c > self.swept):
+                return
+            mode = "Pivot Sweep (A)"
+        else:
+            if not (h > level and has_clean_clearance(self.day_low, self.pivots, cfg.min_buffer)):
+                return
+            mode = "Low Candle Break (B)"
+        entry = max(level, o)               # gap above the level fills at the open
+        if not cfg.price_min <= entry <= cfg.price_max:
+            return
+        sl = max(self.day_low, entry * (1 - cfg.max_sl_pct / 100))
+        risk = entry - sl
+        if risk <= 0:
+            return
+        lots = max(1, int(round(cfg.risk_per_trade / risk / cfg.lot_size)))
+        qty = lots * cfg.lot_size
+        self.trade = {"Strike": self.label, "Type": self.side, "Mode": mode, "Entry Time": t, "Entry": entry,
+                      "SL": sl, "Target": entry + cfg.target_amount / qty, "Lots": lots, "Qty": qty,
+                      "max_high": entry}
+        self.confirmed = True
+        self.entry_count += 1
+        self.just_entered = True
+
+    def _check_exit(self, bar, live):
+        t, _, h, l, c = bar
+        trade = self.trade
+        if t == trade["Entry Time"]:
+            if not live:
+                return                      # candle data cannot tell what happened after the entry
+            h = l = c                       # live: use only the price seen after entry
+        trade["max_high"] = max(trade["max_high"], h)
+        if h >= trade["Target"]:
+            self._close(t, "TARGET HIT", trade["Target"])
+            self.cooldown = self.cfg.cooldown_candles
+        elif l < trade["SL"]:
+            move = (trade["max_high"] - trade["Entry"]) / trade["Entry"] * 100
+            self._close(t, "SL HIT", trade["SL"])
+            self.cooldown = 0
+            if move < self.cfg.weak_move_pct:   # weak move: does not count as an entry, no cooling
+                self.entry_count = max(0, self.entry_count - 1)
+                self.sl_cooldown_level = None
+            else:
+                self.sl_cooldown_level = trade["SL"] * (1 - self.cfg.sl_cooldown_pct / 100)
+            if l < self.day_low:
+                self._set_low(l, bar[2])
+            else:
+                self.confirmed, self.low_high = True, None
+
+    def _close(self, t, status, price):
+        trade = self.trade
+        self.closed.append({**trade, "Exit Time": t, "Status": status,
+                            "P&L (₹)": round((price - trade["Entry"]) * trade["Qty"])})
+        self.trade = None
+
+    def reject(self):
+        """Another strike on the same side was taken for this candle."""
+        self.trade, self.just_entered = None, False
+        self.entry_count -= 1
+
+    def trades(self, live, price=None):
+        rows = list(self.closed)
+        if self.trade:
+            running = round((price - self.trade["Entry"]) * self.trade["Qty"]) if live and price else 0
+            rows.append({**self.trade, "Exit Time": "-" if live else "EOD Open",
+                         "Status": "OPEN" if live else "OPEN AT EOD", "P&L (₹)": running})
+        return [{k: (round(v, 2) if isinstance(v, float) else v) for k, v in r.items() if k != "max_high"} for r in rows]
 
 
-def process_strike_incremental(
-    df: pd.DataFrame,
-    strike_label: str,
-    state: dict,
-    lot_size: int = 65,
-    risk_per_trade: float = 2500.0,
-    target_amount: float = 10000.0,
-    max_sl_pct: float = 10.0,
-    max_sweep_depth: float = 15.0,
-    pivot_reclaim_window: int = 8,
-    min_buffer_above_pivot: float = 5.0,
-    max_wait_candles: int = 4,
-    cooldown_period: int = 5,
-    sl_cooldown_pct: float = 5.0,
-    enforce_cooldown_move_pct: float = 1.0,
-    auto_hide_weak: bool = True,
-    require_green: bool = True,
-) -> tuple[list[dict], dict]:
-    """Processes ONLY candles newer than state['last_ts'] (Issue 1 Fix)."""
-    if state["last_ts"]:
-        new_df = df[df["timestamp"] > state["last_ts"]]
-    else:
-        new_df = df
+def step(engines, bars, taken, live=False):
+    """Feed one candle time to every strike, then keep only one new CE and one new PE entry.
 
-    pivots = state["pivots"]
-
-    for _, row in new_df.iterrows():
-        state["bar_index"] += 1
-        i = state["bar_index"]
-        o, h, l, c = float(row["open"]), float(row["high"]), float(row["low"]), float(row["close"])
-        ts = row["timestamp"]
-        state["last_ts"] = ts
-
-        if state["entry_count"] > 0 and state["cooldown_counter"] > 0:
-            state["cooldown_counter"] -= 1
-        elif state["entry_count"] == 0:
-            state["cooldown_counter"] = 0
-            state["sl_cooldown_level"] = None
-
-        if state["trade_active"]:
-            state["max_active_high"] = max(state["max_active_high"], h)
-            if h >= state["target_price"]:
-                state["closed_trades"].append({
-                    "Strike": strike_label,
-                    "Mode": state["entry_mode"],
-                    "Entry Time": state["entry_time"],
-                    "Exit Time": ts,
-                    "Entry": round(state["entry_level"], 2),
-                    "SL": round(state["effective_sl"], 2),
-                    "Target": round(state["target_price"], 2),
-                    "Lots": state["calc_lots"],
-                    "Qty": state["calc_qty"],
-                    "Status": "TARGET HIT",
-                    "P&L (₹)": round(state["potential_profit"], 0),
-                })
-                state["trade_active"] = False
-                state["cooldown_counter"] = cooldown_period
-                state["max_active_high"] = None
-            elif l < state["effective_sl"]:
-                state["trade_active"] = False
-                highest_move_pct = ((state["max_active_high"] - state["entry_level"]) / state["entry_level"]) * 100.0
-                is_weak_hidden = auto_hide_weak and highest_move_pct < enforce_cooldown_move_pct
-                state["sl_cooldown_level"] = (
-                    state["effective_sl"] * (1.0 - sl_cooldown_pct / 100.0)
-                    if highest_move_pct >= enforce_cooldown_move_pct
-                    else None
-                )
-                state["cooldown_counter"] = 0
-                if is_weak_hidden:
-                    state["entry_count"] = max(0, state["entry_count"] - 1)
-                else:
-                    state["closed_trades"].append({
-                        "Strike": strike_label,
-                        "Mode": state["entry_mode"],
-                        "Entry Time": state["entry_time"],
-                        "Exit Time": ts,
-                        "Entry": round(state["entry_level"], 2),
-                        "SL": round(state["effective_sl"], 2),
-                        "Target": round(state["target_price"], 2),
-                        "Lots": state["calc_lots"],
-                        "Qty": state["calc_qty"],
-                        "Status": "SL HIT",
-                        "P&L (₹)": -round(state["exact_risk"], 0),
-                    })
-                if state["day_low"] is None or l < state["day_low"]:
-                    state["day_low"], state["low_bar_high"], state["low_bar"], state["confirmed"] = l, h, i, False
-                    state["swept_pivot"] = find_swept_pivot_above_low(l, pivots, max_sweep_depth)
-                else:
-                    state["confirmed"], state["low_bar_high"] = True, None
-                state["entry_level"] = state["effective_sl"] = state["target_price"] = state["max_active_high"] = None
-
-        if state["entry_count"] > 0 and state["sl_cooldown_level"] is not None and l <= state["sl_cooldown_level"]:
-            state["sl_cooldown_level"] = None
-
-        if not state["trade_active"] and (state["day_low"] is None or l < state["day_low"]):
-            state["day_low"], state["low_bar_high"], state["low_bar"], state["confirmed"] = l, h, i, False
-            state["swept_pivot"] = find_swept_pivot_above_low(l, pivots, max_sweep_depth)
-
-        bars_since_low = (i - state["low_bar"]) if state["low_bar"] is not None else 0
-        is_sweep = state["swept_pivot"] is not None
-        active_wait_max = pivot_reclaim_window if is_sweep else max_wait_candles
-        candle_color_ok = (not require_green) or (c > o)
-        no_cooldown = (state["entry_count"] == 0) or (state["cooldown_counter"] == 0 and state["sl_cooldown_level"] is None)
-
-        mode_a = is_sweep and (c > state["swept_pivot"]) and (h > state["swept_pivot"])
-        mode_b = (
-            (not is_sweep)
-            and has_clean_clearance_above_pivot(state["day_low"], pivots, min_buffer_above_pivot)
-            and (h > state["low_bar_high"])
-            if (state["day_low"] is not None and state["low_bar_high"] is not None)
-            else False
-        )
-
-        if (
-            not state["trade_active"]
-            and not state["confirmed"]
-            and state["day_low"] is not None
-            and state["low_bar_high"] is not None
-            and 1 <= bars_since_low <= active_wait_max
-            and no_cooldown
-            and l >= state["day_low"]
-            and (mode_a or mode_b)
-            and candle_color_ok
-        ):
-            state["confirmed"], state["trade_active"] = True, True
-            state["entry_count"] += 1
-            state["max_active_high"] = state["entry_level"] = h
-            state["entry_time"] = ts
-            state["entry_mode"] = "Pivot Sweep (A)" if mode_a else "Direct Breakout (B)"
-            pot_sl_pct = ((state["entry_level"] - state["day_low"]) / state["entry_level"]) * 100.0
-            state["effective_sl"] = (
-                state["entry_level"] * (1.0 - max_sl_pct / 100.0) if pot_sl_pct > max_sl_pct else state["day_low"]
-            )
-            risk_pts = state["entry_level"] - state["effective_sl"]
-            if risk_pts > 0:
-                state["calc_lots"] = max(1, int(round((risk_per_trade / risk_pts) / lot_size)))
-                state["calc_qty"] = state["calc_lots"] * lot_size
-                state["exact_risk"] = risk_pts * state["calc_qty"]
-                state["target_price"] = state["entry_level"] + (target_amount / state["calc_qty"])
-                state["potential_profit"] = (state["target_price"] - state["entry_level"]) * state["calc_qty"]
-
-        if not state["trade_active"] and not state["confirmed"] and state["day_low"] is not None and bars_since_low >= active_wait_max:
-            state["confirmed"], state["low_bar_high"] = True, None
-            if state["entry_count"] == 0:
-                state["cooldown_counter"], state["sl_cooldown_level"] = 0, None
-
-    all_trades = list(state["closed_trades"])
-    if state["trade_active"]:
-        all_trades.append({
-            "Strike": strike_label,
-            "Mode": state["entry_mode"],
-            "Entry Time": state["entry_time"],
-            "Exit Time": "EOD Open",
-            "Entry": round(state["entry_level"], 2),
-            "SL": round(state["effective_sl"], 2),
-            "Target": round(state["target_price"], 2),
-            "Lots": state["calc_lots"],
-            "Qty": state["calc_qty"],
-            "Status": "OPEN AT EOD",
-            "P&L (₹)": 0.0,
-        })
-    return all_trades, state
+    bars: {label: candle}; taken: set of (side, entry time) already used.
+    """
+    for engine in engines:
+        engine.just_entered = False
+        if engine.label in bars:
+            engine.update(bars[engine.label], live)
+    # several strikes on one side together: keep the one with the smallest SL distance
+    new = sorted((e for e in engines if e.just_entered), key=lambda e: e.trade["Entry"] - e.trade["SL"])
+    for engine in new:
+        key = (engine.side, engine.trade["Entry Time"])
+        if key in taken:
+            engine.reject()
+        else:
+            taken.add(key)
