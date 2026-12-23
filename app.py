@@ -139,7 +139,7 @@ def show_message(text: str, kind: str = "error"):
 def app_secret(name: str) -> str:
     try:
         return str(st.secrets.get(name, ""))
-    except Exception:  # no secrets.toml yet
+    except Exception:
         return ""
 
 
@@ -147,7 +147,7 @@ def app_secret(name: str) -> str:
 def users_db():
     con = sqlite3.connect(USERS_DB, timeout=10)
     try:
-        with con:  # commits on success
+        with con:
             con.execute("CREATE TABLE IF NOT EXISTS users (user_id TEXT PRIMARY KEY COLLATE NOCASE, salt BLOB, pw_hash BLOB)")
             con.execute("CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT, expires REAL)")
             yield con
@@ -179,7 +179,6 @@ def note_failure(key: str):
 
 
 def check_login(user_id: str, password: str):
-    """Returns the stored user ID when the password is right, else None."""
     admin_id, admin_pw = app_secret("ADMIN_USER_ID"), app_secret("ADMIN_PASSWORD")
     if admin_id and admin_pw and user_id.lower() == admin_id.lower():
         return admin_id if same_text(password, admin_pw) else None
@@ -191,7 +190,6 @@ def check_login(user_id: str, password: str):
 
 
 def register_user(user_id: str, password: str, confirm: str, invite: str):
-    """Creates the user. Returns an error message, or None on success."""
     code = app_secret("INVITE_CODE")
     if not code:
         return "Registration is closed. Add INVITE_CODE in the app secrets to open it."
@@ -233,7 +231,6 @@ def start_session(user_id: str, keep: bool):
 
 
 def restore_session():
-    """Signs the user back in after a page refresh, if the saved cookie is still valid."""
     token = st.context.cookies.get(COOKIE_NAME)
     if not token:
         return
@@ -245,7 +242,6 @@ def restore_session():
 
 
 def sync_cookie():
-    """Writes or clears the keep-session cookie in the browser."""
     pending = st.session_state.pop("lq_cookie", None)
     if pending is None:
         return
@@ -278,7 +274,6 @@ def logout():
 
 
 def verify_dhan(client_id: str, access_token: str):
-    """Returns None when Dhan accepts the credentials, else an error message."""
     if not client_id or not access_token:
         return "Enter both the Client ID and the Access Token."
     try:
@@ -360,10 +355,8 @@ def render_dhan_page():
 
 
 def login_gate():
-    """Stops the script here until the user is signed in and Dhan is connected."""
     if "lq_user" not in st.session_state:
         restore_session()
-    # sync_cookie() goes after each page, so that it never shifts the widgets above it
     if "lq_user" not in st.session_state:
         render_login_page()
         sync_cookie()
@@ -416,10 +409,6 @@ st.markdown(
     .val-green { color: #047857; } .val-red { color: #B91C1C; } .val-blue { color: #0369A1; } .val-yellow { color: #B45309; } .val-purple { color: #7E22CE; }
     .lq-section-header { display: flex; align-items: center; gap: 10px; margin: 16px 0 8px 0; padding-bottom: 6px; border-bottom: 1px solid var(--border-subtle); }
     .lq-section-title { font-size: 0.96rem; font-weight: 700; letter-spacing: 0.04em; color: #0F172A; text-transform: uppercase; }
-    .lq-section-badge { font-size: 0.65rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; letter-spacing: 0.08em; text-transform: uppercase; }
-    .badge-blue { background: rgba(56, 189, 248, 0.14); color: #0369A1; border: 1px solid rgba(56, 189, 248, 0.35); }
-    .badge-green { background: rgba(16, 185, 129, 0.14); color: #047857; border: 1px solid rgba(16, 185, 129, 0.35); }
-    .badge-purple { background: rgba(168, 85, 247, 0.14); color: #7E22CE; border: 1px solid rgba(168, 85, 247, 0.35); }
     .lq-table-wrap { overflow-x: auto; border-radius: 10px; border: 1px solid var(--border-subtle); background: #FFFFFF; margin-bottom: 12px; }
     table.lq-table { width: 100%; border-collapse: collapse; font-size: 0.79rem; font-family: 'JetBrains Mono', monospace; }
     table.lq-table thead tr { background: #F1F5F9; border-bottom: 1px solid rgba(56, 189, 248, 0.25); }
@@ -432,8 +421,6 @@ st.markdown(
     .chip-ce { background: rgba(16, 185, 129, 0.16); color: #047857; border: 1px solid rgba(16, 185, 129, 0.38); }
     .chip-pe { background: rgba(239, 68, 68, 0.16); color: #B91C1C; border: 1px solid rgba(239, 68, 68, 0.38); }
     .chip-atm { background: rgba(56, 189, 248, 0.18); color: #0369A1; border: 1px solid rgba(56, 189, 248, 0.4); }
-    .chip-itm { background: rgba(168, 85, 247, 0.18); color: #7E22CE; border: 1px solid rgba(168, 85, 247, 0.4); }
-    .chip-otm { background: rgba(148, 163, 184, 0.15); color: #475569; border: 1px solid rgba(148, 163, 184, 0.3); }
     .chip-target { background: rgba(16, 185, 129, 0.22); color: #047857; border: 1px solid rgba(16, 185, 129, 0.45); }
     .chip-sl { background: rgba(239, 68, 68, 0.22); color: #B91C1C; border: 1px solid rgba(239, 68, 68, 0.45); }
     .chip-open { background: rgba(245, 158, 11, 0.22); color: #B45309; border: 1px solid rgba(245, 158, 11, 0.45); }
@@ -444,13 +431,13 @@ st.markdown(
 )
 
 # =============================================================================
-# 1. LEO QUANTA RULES  (the "Rule N" comments are your rules 1-11)
+# 1. LEO QUANTA RULES (Entry logic updated: 9:15 ref -> 9:16 low -> 9:17 50% / 9:18 low -> 10% SL)
 # =============================================================================
-EPS = 1e-9  # so that "exactly 15 points" is not lost to decimal rounding
+EPS = 1e-9
 
 
 class Candle(NamedTuple):
-    time: datetime  # start time of the candle, India time
+    time: datetime
     open: float
     high: float
     low: float
@@ -464,25 +451,25 @@ class Rules:
     target_amount: float = 10000
     price_min: float = 110
     price_max: float = 210
-    first_candle_max: float = 30       # a bigger 9:15 candle is not used for the day low
-    max_sweep_depth: float = 15        # Mode A: level this close above the day low
-    min_buffer: float = 5              # Mode B: day low this far above the level below
+    first_candle_max: float = 30
+    max_sweep_depth: float = 15
+    min_buffer: float = 5
     mode_a_candles: int = 8
     mode_b_candles: int = 4
     max_sl_pct: float = 10
-    target_cooling_candles: int = 5    # next 4 candles blocked, 5th allowed
+    target_cooling_candles: int = 5
     good_move_pct: float = 1
     release_below_sl_pct: float = 5
     money_max_body_pct: float = 90
-    money_max_upper_wick_pct: float | None = None  # not given in the rules: tag off
-    near_r1_points: float | None = None            # not given in the rules: tag off
+    money_max_upper_wick_pct: float | None = None
+    near_r1_points: float | None = None
 
 
 @dataclass
 class Trade:
     strike: str
     side: str
-    mode: str                          # "A" Pivot Sweep, "B" Direct Breakout
+    mode: str
     entry_time: datetime
     entry: float
     stop: float
@@ -495,7 +482,6 @@ class Trade:
     pnl: float = 0.0
 
     def row(self) -> dict:
-        """One line of the trade log."""
         return {
             "Strike": self.strike, "Type": self.side,
             "Mode": "A Pivot Sweep" if self.mode == "A" else "B Breakout",
@@ -508,78 +494,57 @@ class Trade:
 
 
 def levels(prev_high: float, prev_low: float, prev_close: float) -> dict:
-    """Rule 2: eight levels from the option's own previous day (standard floor pivots)."""
     p = (prev_high + prev_low + prev_close) / 3
     day_range = prev_high - prev_low
     return {
-        "P": p,
-        "R1": 2 * p - prev_low,
-        "R2": p + day_range,
-        "S1": 2 * p - prev_high,
-        "S2": p - day_range,
-        "S3": prev_low - 2 * (prev_high - p),
-        "PDC": prev_close,
-        "PDC/2": prev_close / 2,
+        "P": p, "R1": 2 * p - prev_low, "R2": p + day_range,
+        "S1": 2 * p - prev_high, "S2": p - day_range,
+        "S3": prev_low - 2 * (prev_high - p), "PDC": prev_close, "PDC/2": prev_close / 2,
     }
 
 
 def choose_mode(day_low: float, lv: dict, rules: Rules) -> tuple:
-    """Rule 4: ("A", level to close above), ("B", None), or (None, None) for no setup."""
     above = [v for v in lv.values() if day_low < v <= day_low + rules.max_sweep_depth + EPS]
     if above:
-        return "A", min(above)  # the nearest level above the day low
+        return "A", min(above)
     below = [v for v in lv.values() if v <= day_low]
     if not below or day_low - max(below) >= rules.min_buffer - EPS:
         return "B", None
     return None, None
 
 
-def position(entry: float, day_low: float, rules: Rules) -> tuple:
-    """Rules 6 and 7: stop loss, lots, quantity, target."""
-    stop = max(day_low, entry * (1 - rules.max_sl_pct / 100))
+def position(entry: float, day_low: float, rules: Rules, sl_10pct_only: bool = False) -> tuple:
+    sl_10 = entry * (1 - rules.max_sl_pct / 100)
+    stop = sl_10 if sl_10pct_only else max(day_low, sl_10)
     raw_lots = rules.risk_per_trade / (entry - stop) / rules.lot_size
-    lots = max(1, math.floor(raw_lots + 0.5))  # nearest lot; .5 goes up, as in Pine
+    lots = max(1, math.floor(raw_lots + 0.5))
     qty = lots * rules.lot_size
     return stop, lots, qty, entry + rules.target_amount / qty
 
 
-def tags_for(low_candle: Candle, entry: float, stop: float, lv: dict, rules: Rules) -> str:
-    """Rule 11: labels only. They never change an entry or exit."""
-    tags = []
-    size = low_candle.high - low_candle.low
-    if rules.money_max_upper_wick_pct is not None and size > 0:
-        upper_wick = low_candle.high - max(low_candle.open, low_candle.close)
-        body = abs(low_candle.close - low_candle.open)
-        if (upper_wick <= size * rules.money_max_upper_wick_pct / 100 + EPS
-                and body <= size * rules.money_max_body_pct / 100 + EPS):
-            tags.append("MONEY CANDLE")
-            if entry > lv["P"] and stop == low_candle.low:
-                tags.append("PERFECT ENTRY")
-    if rules.near_r1_points is not None and abs(entry - lv["R1"]) <= rules.near_r1_points:
-        tags.append("NEAR R1")
-    return ", ".join(tags)
-
-
 def run_strike(candles: list, prev_day: tuple, rules: Rules, strike: str = "", side: str = "",
                unfinished_from: datetime | None = None) -> list:
-    """Every trade on one option for ONE day (rule 1: each call starts from zero).
-
-    prev_day is (high, low, close). Candles that start at or after unfinished_from
-    can hit a target or SL, but they cannot give an entry yet.
-    """
     lv = levels(*prev_day)
     trades = []
-    trade = None            # the open trade
-    peak = 0.0              # highest price since entry
+    trade = None
+    peak = 0.0
     day_low = None
-    low_candle = None       # the day-low candle
+    low_candle = None
     low_index = -1
-    mode = level = None     # mode None = no live setup
-    blocked_to = -1         # last candle blocked after a target
-    release_price = None    # set after an SL hit; price must fall to it
+    mode = level = None
+    blocked_to = -1
+    release_price = None
+
+    ref_915 = None
+    c916 = None
+    c916_below = False
+    c917_ok_50 = False
+    use_918_low = False
+    locked_entry = None
 
     for i, c in enumerate(candles):
-        # Rule 8: exits. Target is checked first; SL needs the low to go BELOW it.
+        t_hm = c.time.strftime("%H:%M")
+
         if trade:
             peak = max(peak, c.high)
             exit_price = None
@@ -588,7 +553,6 @@ def run_strike(candles: list, prev_day: tuple, rules: Rules, strike: str = "", s
                 blocked_to = i + rules.target_cooling_candles - 1
             elif c.low < trade.stop:
                 trade.status, exit_price = "SL HIT", trade.stop
-                # Rule 9: cooling only if price had moved up 1% first. Every SL hit is counted.
                 if peak >= trade.entry * (1 + rules.good_move_pct / 100) - EPS:
                     release_price = trade.stop * (1 - rules.release_below_sl_pct / 100)
             if exit_price is not None:
@@ -596,39 +560,74 @@ def run_strike(candles: list, prev_day: tuple, rules: Rules, strike: str = "", s
                 trade.pnl = (exit_price - trade.entry) * trade.qty
                 trade = None
 
-        # Rule 9: cooling after an SL hit ends when price has fallen far enough.
         if release_price is not None and c.low <= release_price + EPS:
             release_price = None
 
-        # Rule 3: day-low candle. Not updated while a trade is open.
+        if t_hm == "09:15":
+            ref_915 = c
+            big_open = (c.high - c.low) > rules.first_candle_max
+            if not big_open and trade is None and (day_low is None or c.low < day_low):
+                day_low, low_candle, low_index = c.low, c, i
+                mode, level = choose_mode(day_low, lv, rules)
+            continue
+
+        if t_hm == "09:16":
+            c916 = c
+            if ref_915 is not None:
+                c916_below = (c.low < ref_915.low) and (c.close < ref_915.close)
+                if not c916_below:
+                    mode = None
+                    continue
+
+        if t_hm == "09:17":
+            if not c916_below or c916 is None:
+                continue
+            mid_50 = c916.low + 0.5 * (c916.high - c916.low)
+            if c.close >= mid_50 - EPS:
+                c917_ok_50 = True
+                use_918_low = False
+                if locked_entry is None:
+                    locked_entry = max(c.high, c.open)
+                if trade:
+                    trade.stop = trade.entry * (1 - rules.max_sl_pct / 100)
+            else:
+                c917_ok_50 = False
+                use_918_low = True
+                if trade is None:
+                    day_low, low_candle, low_index = c.low, c, i
+                    mode, level = choose_mode(day_low, lv, rules)
+                continue
+
         if trade is None:
-            big_open = i == 0 and c.time.time() == dtime(9, 15) and c.high - c.low > rules.first_candle_max
-            if not big_open and (day_low is None or c.low < day_low):
+            if t_hm == "09:18" and use_918_low:
+                day_low, low_candle, low_index = c.low, c, i
+                mode, level = choose_mode(day_low, lv, rules)
+            elif day_low is None or c.low < day_low:
                 day_low, low_candle, low_index = c.low, c, i
                 mode, level = choose_mode(day_low, lv, rules)
 
         if trade or mode is None or i == low_index:
             continue
 
-        # Rule 10: time over. Wait for a new day low.
         if i - low_index > (rules.mode_a_candles if mode == "A" else rules.mode_b_candles):
             mode = None
             continue
 
-        # Rule 5: entry.
         if unfinished_from is not None and c.time >= unfinished_from:
             continue
         cooling = i <= blocked_to or release_price is not None
         breakout = c.close > level if mode == "A" else c.high > low_candle.high
         if cooling or not (c.close > c.open and c.low >= day_low and breakout):
             continue
-        entry = c.high
-        stop, lots, qty, target = position(entry, day_low, rules)
-        trade = Trade(strike, side, mode, c.time, entry, stop, target, lots, qty,
-                      tags=tags_for(low_candle, entry, stop, lv, rules))
+
+        if locked_entry is None:
+            locked_entry = max(low_candle.high, c.high)
+        entry = locked_entry
+        stop, lots, qty, target = position(entry, day_low, rules, sl_10pct_only=c917_ok_50)
+        trade = Trade(strike, side, mode, c.time, entry, stop, target, lots, qty)
         trades.append(trade)
         peak = entry
-        mode = None  # one entry per day-low candle; the next needs a new day low
+        mode = None
 
     if trade and candles:
         trade.pnl = (candles[-1].close - trade.entry) * trade.qty
@@ -636,12 +635,6 @@ def run_strike(candles: list, prev_day: tuple, rules: Rules, strike: str = "", s
 
 
 def scan_day(strikes: dict, rules: Rules) -> list:
-    """All strikes for one day. strikes = {label: (side, (high, low, close), candles, unfinished_from)}.
-
-    Your two extra rules: the entry price is inside price_min..price_max, and when
-    several strikes on the same side (CE or PE) trigger on the same candle, only
-    the one with the smallest stop distance in percent is taken.
-    """
     found = []
     for label, (side, prev_day, candles, unfinished_from) in strikes.items():
         found += [t for t in run_strike(candles, prev_day, rules, label, side, unfinished_from)
@@ -670,7 +663,6 @@ def now_ist() -> datetime:
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_contracts(index: str) -> pd.DataFrame:
-    """All option contracts of one index from Dhan's instrument list."""
     response = requests.get(SCRIP_URL, timeout=90)
     response.raise_for_status()
     wanted = ["SEM_EXM_EXCH_ID", "SEM_SMST_SECURITY_ID", "SEM_INSTRUMENT_NAME", "SEM_TRADING_SYMBOL",
@@ -694,7 +686,6 @@ def expiries_from(contracts: pd.DataFrame, day: date) -> list:
 
 
 def default_expiry(expiries: list, day: date) -> date:
-    """On expiry day use next week's contract, not the one that ends that day."""
     return next((e for e in expiries if e > day), expiries[0])
 
 
@@ -706,7 +697,6 @@ def dhan_error(res) -> str:
 
 
 def parse_candles(data, last: date) -> list:
-    """Dhan's columns -> Candle list, market hours only, up to the date `last`."""
     if not data or not data.get("timestamp"):
         return []
     out = []
@@ -719,13 +709,11 @@ def parse_candles(data, last: date) -> list:
 
 @st.cache_resource
 def request_clock(client_id: str) -> dict:
-    """One per Dhan account, shared by all open tabs, so together they stay inside the limits."""
     return {"lock": threading.Lock(), "data": 0.0, "quote": 0.0}
 
 
 class DhanData:
-    """The Dhan data calls, spaced out to stay inside Dhan's request limits."""
-    GAP = {"data": 0.22, "quote": 1.05}  # seconds: 5 a second, and 1 a second
+    GAP = {"data": 0.22, "quote": 1.05}
 
     def __init__(self, client_id: str, access_token: str):
         self.api = dhanhq(DhanContext(client_id, access_token))
@@ -738,7 +726,6 @@ class DhanData:
         time.sleep(max(0.0, start - time.monotonic()))
 
     def candles(self, security_id, segment: str, instrument: str, first: date, last: date) -> list:
-        """1-minute candles from `first` to `last`, both days included."""
         error = ""
         for attempt in range(3):
             self._wait("data")
@@ -747,14 +734,13 @@ class DhanData:
             if res.get("status") == "success":
                 return parse_candles(res.get("data"), last)
             error = dhan_error(res)
-            if "DH-901" in error or "DH-902" in error:  # bad token or no data plan: retrying will not help
+            if "DH-901" in error or "DH-902" in error:
                 break
             if attempt < 2:
-                time.sleep(attempt + 1)  # usually the request limit
+                time.sleep(attempt + 1)
         raise RuntimeError(f"Dhan candle data failed: {error}")
 
     def prices(self, segment: str, ids: list) -> dict:
-        """Last traded price of many contracts in one call."""
         self._wait("quote")
         res = self.api.ticker_data({segment: ids})
         if res.get("status") != "success":
@@ -765,20 +751,17 @@ class DhanData:
 
 
 def merge(old, new: Candle) -> Candle:
-    """Two views of the same minute: widest high and low, newest close."""
     if old is None:
         return new
     return Candle(old.time, old.open, max(old.high, new.high), min(old.low, new.low), new.close)
 
 
 def candle_start(when: datetime, minutes: int) -> datetime:
-    """Start of the N-minute candle that holds `when`, counted from 9:15 like TradingView."""
     since_open = when.hour * 60 + when.minute - (9 * 60 + 15)
     return when.replace(second=0, microsecond=0) - timedelta(minutes=since_open % minutes)
 
 
 def group(bars: list, minutes: int) -> list:
-    """1-minute candles -> N-minute candles."""
     out = []
     for b in bars:
         start = candle_start(b.time, minutes)
@@ -790,7 +773,6 @@ def group(bars: list, minutes: int) -> list:
 
 
 def split_days(bars: list, day: date) -> tuple:
-    """((previous day's high, low, close) or None, the chosen day's candles)."""
     today = [b for b in bars if b.time.date() == day]
     before = [b for b in bars if b.time.date() < day]
     if not before:
@@ -800,12 +782,6 @@ def split_days(bars: list, day: date) -> tuple:
 
 
 class DayFeed:
-    """One day's 1-minute candles for the CE and PE strikes around the money.
-
-    On a live day a background thread keeps them fresh: live prices every second,
-    and Dhan's own candles again after each minute closes.
-    """
-
     def __init__(self, data: DhanData, index: str, day: date, each_side: int, expiry: date | None = None):
         self.data, self.index, self.day, self.each_side = data, index, day, each_side
         self.wanted_expiry = expiry
@@ -823,7 +799,7 @@ class DayFeed:
 
     def load(self, contracts: pd.DataFrame):
         info = INDEXES[self.index]
-        since = self.day - timedelta(days=10)  # far enough back to reach the previous trading day
+        since = self.day - timedelta(days=10)
         spot = [c for c in self.data.candles(info["id"], "IDX_I", "INDEX", since, self.day) if c.time.date() == self.day]
         if not spot:
             raise RuntimeError(f"No {self.index} candles for {self.day:%d %b %Y} yet. It may be a market holiday.")
@@ -848,7 +824,7 @@ class DayFeed:
                 errors_in_a_row = 0
             except Exception as e:
                 errors_in_a_row += 1
-                if errors_in_a_row == 3:  # something is wrong for every strike: say so now
+                if errors_in_a_row == 3:
                     raise
                 self.failed.append(f"{label}: {e}")
                 continue
@@ -862,9 +838,7 @@ class DayFeed:
             raise RuntimeError("Dhan returned no option candles for this date.")
         self.updated_at = now_ist()
 
-    # ---- live updates ---------------------------------------------------------
     def keep_live(self, price_min: float, price_max: float):
-        """Called at every screen refresh of a live day: starts (or restarts) the updater."""
         self.live = True
         self._last_read = time.monotonic()
         self._range = (price_min, price_max)
@@ -878,13 +852,11 @@ class DayFeed:
 
     def _run(self):
         queue, done_minute, next_quote = [], None, 0.0
-        # Stops by itself 3 minutes after the screen stops asking (tab closed).
         while not self._stop.is_set() and time.monotonic() - self._last_read < 180:
             now = now_ist()
             minute = now.replace(second=0, microsecond=0)
             try:
                 if minute != done_minute and now.second >= 5:
-                    # A minute has closed: fetch Dhan's own candles, strikes in your price range first.
                     queue = sorted(self.ids, key=self._distance)
                     done_minute = minute
                 if time.monotonic() >= next_quote and now.time() < MARKET_CLOSE:
@@ -893,7 +865,7 @@ class DayFeed:
                 if queue:
                     self._update_candles(queue.pop(0))
                 elif now.time() >= dtime(15, 31) and done_minute == minute:
-                    break  # market closed and the final candles are in
+                    break
                 else:
                     self._stop.wait(0.2)
             except Exception as e:
@@ -925,29 +897,22 @@ class DayFeed:
         official = self.data.candles(self.ids[label], self.segment, "OPTIDX", self.day, self.day)
         bars = {c.time: c for c in official if c.time.date() == self.day}
         with self._lock:
-            # Keep what live prices built for the last two minutes, in case Dhan is a little behind.
             for t, c in list(self.minute[label].items()):
                 if t >= minute:
-                    bars[t] = merge(bars.get(t), c)  # still forming
+                    bars[t] = merge(bars.get(t), c)
                 elif t >= minute - timedelta(minutes=1):
                     bars.setdefault(t, c)
             self.minute[label] = bars
             self.final_to[label] = minute
 
-    # ---- what the screen reads ------------------------------------------------
     def _settled_to(self, final_to: dict) -> datetime:
-        """Up to when every strike near your price range has Dhan's own candles.
-
-        Waiting for all of them stops the one-strike-per-side choice from jumping around.
-        """
         newest = max(final_to.values())
         margin = self._range[1] * 0.25
         near = [t for label, t in final_to.items()
-                if self._distance(label) <= margin and newest - t <= timedelta(minutes=2)]  # a stuck strike is skipped
+                if self._distance(label) <= margin and newest - t <= timedelta(minutes=2)]
         return min(near, default=newest)
 
     def day_view(self, timeframe: int) -> dict:
-        """{strike: (CE/PE, previous day H-L-C, N-minute candles, first unfinished candle)}."""
         self._last_read = time.monotonic()
         with self._lock:
             snapshot = {label: sorted(bars.values()) for label, bars in self.minute.items()}
@@ -1016,6 +981,7 @@ def render_strike_table_html(df: pd.DataFrame):
         unsafe_allow_html=True,
     )
 
+
 def render_trade_log_html(df: pd.DataFrame):
     rows = []
     for _, r in df.iterrows():
@@ -1043,6 +1009,7 @@ def render_trade_log_html(df: pd.DataFrame):
         "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>",
         unsafe_allow_html=True,
     )
+
 
 # =============================================================================
 # 5. SIDEBAR
@@ -1273,7 +1240,7 @@ def live_panel():
         mine = trades[trades["Strike"] == label] if not trades.empty else trades
         in_range = any(b.low <= price_max and b.high >= price_min for b in bars)
         if not (in_range or len(mine)):
-            continue  # this strike never traded inside the price range today
+            continue
         rows.append({"Strike": label, "Type": side, "9:15 Price (₹)": bars[0].open,
                      "Last Price (₹)": feed.price.get(label, bars[-1].close),
                      "Entries": len(mine),
