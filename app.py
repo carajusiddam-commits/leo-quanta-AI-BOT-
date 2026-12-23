@@ -431,7 +431,7 @@ st.markdown(
 )
 
 # =============================================================================
-# 1. LEO QUANTA RULES (Entry logic updated: 9:15 ref -> 9:16 low -> 9:17 50% / 9:18 low -> 10% SL)
+# 1. LEO QUANTA RULES (Exact Pine Script v6 BUSINESSMAN — Smart Levels rules)
 # =============================================================================
 EPS = 1e-9
 
@@ -447,22 +447,27 @@ class Candle(NamedTuple):
 @dataclass(frozen=True)
 class Rules:
     lot_size: int = 65
-    risk_per_trade: float = 2500
-    target_amount: float = 10000
-    price_min: float = 110
-    price_max: float = 210
-    first_candle_max: float = 30
-    max_sweep_depth: float = 15
-    min_buffer: float = 5
-    mode_a_candles: int = 8
-    mode_b_candles: int = 4
-    max_sl_pct: float = 10
-    target_cooling_candles: int = 5
-    good_move_pct: float = 1
-    release_below_sl_pct: float = 5
-    money_max_body_pct: float = 90
-    money_max_upper_wick_pct: float | None = None
-    near_r1_points: float | None = None
+    risk_per_trade: float = 2500.0
+    target_amount: float = 10000.0
+    sl_pct_below_entry: float = 10.0
+    use_sl_pct_below_entry: bool = True
+    big_915_min_range_pct: float = 5.0
+    max_sl_pts_100_to_200: float = 15.0
+    max_sl_pts_200_to_400: float = 20.0
+    skip_entry_above_400: bool = True
+    max_wait_candles: int = 12
+    require_green: bool = True
+    use_fifty_pct_rule: bool = True
+    wick_mult: float = 0.3
+    up_wick_max: float = 0.35
+    max_body_rat: float = 0.9
+    cooldown_candles: int = 5
+    sl_cooldown_pct: float = 5.0
+    weak_move_pct: float = 1.0
+    auto_hide_weak_entry: bool = True
+    price_min: float = 110.0
+    price_max: float = 210.0
+    mintick: float = 0.05
 
 
 @dataclass
@@ -483,8 +488,7 @@ class Trade:
 
     def row(self) -> dict:
         return {
-            "Strike": self.strike, "Type": self.side,
-            "Mode": "A Pivot Sweep" if self.mode == "A" else "B Breakout",
+            "Strike": self.strike, "Type": self.side, "Mode": self.mode,
             "Entry Time": f"{self.entry_time:%H:%M}",
             "Exit Time": f"{self.exit_time:%H:%M}" if self.exit_time else "-",
             "Entry": round(self.entry, 2), "SL": round(self.stop, 2), "Target": round(self.target, 2),
@@ -503,131 +507,166 @@ def levels(prev_high: float, prev_low: float, prev_close: float) -> dict:
     }
 
 
-def choose_mode(day_low: float, lv: dict, rules: Rules) -> tuple:
-    above = [v for v in lv.values() if day_low < v <= day_low + rules.max_sweep_depth + EPS]
-    if above:
-        return "A", min(above)
-    below = [v for v in lv.values() if v <= day_low]
-    if not below or day_low - max(below) >= rules.min_buffer - EPS:
-        return "B", None
-    return None, None
+def _is_hammer(c: Candle, rules: Rules) -> bool:
+    rng = c.high - c.low
+    if rng <= 0.0:
+        return False
+    body = abs(c.close - c.open)
+    body_adj = max(body, rules.mintick)
+    low_wick = (c.open - c.low) if c.close > c.open else (c.close - c.low)
+    up_wick = (c.high - c.close) if c.close > c.open else (c.high - c.open)
+    has_low_wick = (low_wick > rules.mintick) and (low_wick >= rules.wick_mult * body_adj - EPS)
+    zero_tip = (up_wick <= rules.mintick * 0.1 + EPS) or (up_wick <= rules.up_wick_max * body_adj + EPS)
+    return has_low_wick and zero_tip and (body <= rules.max_body_rat * rng + EPS)
 
 
-def position(entry: float, day_low: float, rules: Rules, sl_10pct_only: bool = False) -> tuple:
-    sl_10 = entry * (1 - rules.max_sl_pct / 100)
-    stop = sl_10 if sl_10pct_only else max(day_low, sl_10)
-    raw_lots = rules.risk_per_trade / (entry - stop) / rules.lot_size
-    lots = max(1, math.floor(raw_lots + 0.5))
-    qty = lots * rules.lot_size
-    return stop, lots, qty, entry + rules.target_amount / qty
+def _price_tier_ok(entry_price: float, sl_price: float, rules: Rules) -> bool:
+    sl_pts = entry_price - sl_price
+    if sl_pts <= 0.0:
+        return False
+    if entry_price > 400.0:
+        return not rules.skip_entry_above_400
+    if 200.0 < entry_price <= 400.0:
+        return sl_pts <= rules.max_sl_pts_200_to_400 + EPS
+    if 100.0 <= entry_price <= 200.0:
+        return sl_pts <= rules.max_sl_pts_100_to_200 + EPS
+    return True
 
 
 def run_strike(candles: list, prev_day: tuple, rules: Rules, strike: str = "", side: str = "",
                unfinished_from: datetime | None = None) -> list:
-    lv = levels(*prev_day)
     trades = []
     trade = None
     peak = 0.0
-    day_low = None
-    low_candle = None
-    low_index = -1
-    mode = level = None
-    blocked_to = -1
-    release_price = None
 
-    ref_915 = None
-    c916 = None
-    c916_below = False
-    c917_ok_50 = False
-    use_918_low = False
-    locked_entry = None
+    base_low = None
+    base_lower_bound = None
+    base_is_big = False
+
+    day_low = None
+    low_high = None
+    low_index = None
+    low_hammer = False
+    confirmed = False
+
+    entry_count = 0
+    cooldown_left = 0
+    sl_cooldown_level = None
 
     for i, c in enumerate(candles):
-        t_hm = c.time.strftime("%H:%M")
+        if i == 0:
+            base_low = c.low
+            b_rng = max(rules.mintick, c.high - c.low)
+            b_rng_pct = (b_rng / c.high * 100.0) if c.high > 0 else 0.0
+            base_lower_bound = c.low + b_rng / 3.0
+            base_is_big = b_rng_pct >= rules.big_915_min_range_pct - EPS
+        else:
+            if entry_count > 0 and cooldown_left > 0:
+                cooldown_left -= 1
+            elif entry_count == 0:
+                cooldown_left = 0
+                sl_cooldown_level = None
 
         if trade:
             peak = max(peak, c.high)
-            exit_price = None
-            if c.high >= trade.target:
-                trade.status, exit_price = "TARGET HIT", trade.target
-                blocked_to = i + rules.target_cooling_candles - 1
-            elif c.low < trade.stop:
-                trade.status, exit_price = "SL HIT", trade.stop
-                if peak >= trade.entry * (1 + rules.good_move_pct / 100) - EPS:
-                    release_price = trade.stop * (1 - rules.release_below_sl_pct / 100)
-            if exit_price is not None:
+            if c.high >= trade.target - EPS:
+                trade.status = "TARGET HIT"
                 trade.exit_time = c.time
-                trade.pnl = (exit_price - trade.entry) * trade.qty
+                trade.pnl = (trade.target - trade.entry) * trade.qty
                 trade = None
+                peak = 0.0
+                cooldown_left = rules.cooldown_candles
+            elif c.low <= trade.stop + EPS:
+                move_pct = (peak - trade.entry) / trade.entry * 100.0
+                weak_hidden = rules.auto_hide_weak_entry and (move_pct < rules.weak_move_pct - EPS)
+                cooldown_left = 0
+                if move_pct >= rules.weak_move_pct - EPS:
+                    sl_cooldown_level = trade.stop * (1.0 - rules.sl_cooldown_pct / 100.0)
+                else:
+                    sl_cooldown_level = None
 
-        if release_price is not None and c.low <= release_price + EPS:
-            release_price = None
+                if weak_hidden:
+                    entry_count = max(0, entry_count - 1)
+                    trades.pop()
+                else:
+                    trade.status = "SL HIT"
+                    trade.exit_time = c.time
+                    trade.pnl = (trade.stop - trade.entry) * trade.qty
 
-        if t_hm == "09:15":
-            ref_915 = c
-            big_open = (c.high - c.low) > rules.first_candle_max
-            if not big_open and trade is None and (day_low is None or c.low < day_low):
-                day_low, low_candle, low_index = c.low, c, i
-                mode, level = choose_mode(day_low, lv, rules)
-            continue
+                trade = None
+                peak = 0.0
+                if base_low is not None and c.low < base_low - EPS and (day_low is None or c.low < day_low - EPS):
+                    day_low, low_high, low_index = c.low, c.high, i
+                    low_hammer = _is_hammer(c, rules)
+                    confirmed = False
+                else:
+                    confirmed = True
+                    low_high = None
 
-        if t_hm == "09:16":
-            c916 = c
-            if ref_915 is not None:
-                c916_below = (c.low < ref_915.low) and (c.close < ref_915.close)
-                if not c916_below:
-                    mode = None
-                    continue
+        if entry_count > 0 and sl_cooldown_level is not None and c.low <= sl_cooldown_level + EPS:
+            sl_cooldown_level = None
 
-        if t_hm == "09:17":
-            if not c916_below or c916 is None:
-                continue
-            mid_50 = c916.low + 0.5 * (c916.high - c916.low)
-            if c.close >= mid_50 - EPS:
-                c917_ok_50 = True
-                use_918_low = False
-                if locked_entry is None:
-                    locked_entry = max(c.high, c.open)
-                if trade:
-                    trade.stop = trade.entry * (1 - rules.max_sl_pct / 100)
-            else:
-                c917_ok_50 = False
-                use_918_low = True
-                if trade is None:
-                    day_low, low_candle, low_index = c.low, c, i
-                    mode, level = choose_mode(day_low, lv, rules)
-                continue
+        if i >= 1 and trade is None:
+            second_big_915_lower = (
+                i == 1
+                and base_is_big
+                and day_low is None
+                and base_lower_bound is not None
+                and c.low <= base_lower_bound + EPS
+            )
+            lower_below_base = (
+                base_low is not None
+                and c.low < base_low - EPS
+                and (day_low is None or c.low < day_low - EPS)
+            )
+            if second_big_915_lower or lower_below_base:
+                day_low, low_high, low_index = c.low, c.high, i
+                low_hammer = _is_hammer(c, rules)
+                confirmed = False
 
-        if trade is None:
-            if t_hm == "09:18" and use_918_low:
-                day_low, low_candle, low_index = c.low, c, i
-                mode, level = choose_mode(day_low, lv, rules)
-            elif day_low is None or c.low < day_low:
-                day_low, low_candle, low_index = c.low, c, i
-                mode, level = choose_mode(day_low, lv, rules)
+        if trade is None and not confirmed and day_low is not None and low_high is not None and low_index is not None:
+            bars_since_low = i - low_index
+            if 1 <= bars_since_low <= rules.max_wait_candles:
+                if unfinished_from is None or c.time < unfinished_from:
+                    hammer_next_above = low_hammer and bars_since_low == 1 and (c.low > low_high + EPS)
+                    no_cooldown = (entry_count == 0) or (cooldown_left == 0 and sl_cooldown_level is None) or hammer_next_above
+                    color_ok = (not rules.require_green) or (c.close > c.open)
 
-        if trade or mode is None or i == low_index:
-            continue
+                    lc_range = max(0.0, low_high - day_low)
+                    half_ext_level = low_high + 0.5 * lc_range
+                    opens_above_lower_high = c.open > low_high + EPS
+                    passes_50_pct = (
+                        not rules.use_fifty_pct_rule
+                        or opens_above_lower_high
+                        or (c.high >= half_ext_level - EPS)
+                    )
 
-        if i - low_index > (rules.mode_a_candles if mode == "A" else rules.mode_b_candles):
-            mode = None
-            continue
+                    if no_cooldown and color_ok and (c.high > low_high + EPS) and passes_50_pct:
+                        cand_entry = c.high
+                        if rules.price_min <= cand_entry <= rules.price_max:
+                            pct_sl = cand_entry * (1.0 - rules.sl_pct_below_entry / 100.0)
+                            cand_sl = min(
+                                cand_entry - rules.mintick,
+                                max(day_low, pct_sl) if rules.use_sl_pct_below_entry else day_low,
+                            )
+                            risk = cand_entry - cand_sl
+                            if risk > 0 and _price_tier_ok(cand_entry, cand_sl, rules):
+                                lots = max(1, int(round(rules.risk_per_trade / risk / rules.lot_size)))
+                                qty = lots * rules.lot_size
+                                target = cand_entry + rules.target_amount / qty
+                                tags = "MONEY CANDLE" if low_hammer else ""
+                                trade = Trade(strike, side, "LQ 50%/Break", c.time, cand_entry, cand_sl, target, lots, qty, tags=tags)
+                                trades.append(trade)
+                                confirmed = True
+                                entry_count += 1
+                                peak = cand_entry
 
-        if unfinished_from is not None and c.time >= unfinished_from:
-            continue
-        cooling = i <= blocked_to or release_price is not None
-        breakout = c.close > level if mode == "A" else c.high > low_candle.high
-        if cooling or not (c.close > c.open and c.low >= day_low and breakout):
-            continue
-
-        if locked_entry is None:
-            locked_entry = max(low_candle.high, c.high)
-        entry = locked_entry
-        stop, lots, qty, target = position(entry, day_low, rules, sl_10pct_only=c917_ok_50)
-        trade = Trade(strike, side, mode, c.time, entry, stop, target, lots, qty)
-        trades.append(trade)
-        peak = entry
-        mode = None
+            if trade is None and not confirmed and bars_since_low >= rules.max_wait_candles:
+                confirmed = True
+                low_high = None
+                if entry_count == 0:
+                    cooldown_left = 0
+                    sl_cooldown_level = None
 
     if trade and candles:
         trade.pnl = (candles[-1].close - trade.entry) * trade.qty
@@ -1042,20 +1081,39 @@ with st.sidebar:
         price_max = st.number_input("Max option price (₹)", value=210, step=10)
         each_side = st.slider("Strikes searched each side", 6, 20, 12)
     with st.expander("📐 LEO Quanta Rules", expanded=True):
-        first_candle_max = st.number_input("Skip 9:15 candle if size above (pts)", value=30.0, step=1.0)
-        mode_a_candles = st.number_input("Mode A: candles allowed after day-low candle", min_value=1, max_value=30, value=8)
-        mode_b_candles = st.number_input("Mode B: candles allowed after day-low candle", min_value=1, max_value=30, value=4)
+        big_915_min_range_pct = st.number_input("Big 9:15 Candle Threshold (%)", min_value=0.5, value=5.0, step=0.5)
+        max_wait_candles = st.number_input("Max Candles After Lower Candle", min_value=1, max_value=30, value=12)
+        sl_pct_below_entry = st.number_input("SL % Below Entry", min_value=0.1, max_value=90.0, value=10.0, step=0.5)
+        use_sl_pct_below_entry = st.checkbox("Use SL % Below Entry (Off = Lower Candle Low)", value=True)
+        max_sl_pts_100_to_200 = st.number_input("Max SL Pts (Entry 100-200)", min_value=0.5, value=15.0, step=0.5)
+        max_sl_pts_200_to_400 = st.number_input("Max SL Pts (Entry 200-400)", min_value=0.5, value=20.0, step=0.5)
+        skip_entry_above_400 = st.checkbox("Auto-Skip Entry Above 400", value=True)
+        use_fifty_pct_rule = st.checkbox("Apply 50% Lower-Candle Range Rule", value=True)
         risk_per_trade = st.number_input("Risk Per Trade (₹)", value=2500, step=500)
         target_amount = st.number_input("Target Profit (₹)", value=10000, step=500)
-        max_sweep_depth = st.number_input("Max Sweep Depth (pts)", value=15.0, step=1.0)
-        min_buffer = st.number_input("Min Buffer Above Pivot (pts)", value=5.0, step=0.5)
-        money_wick = st.number_input("Money Candle tag: max upper wick % (0 = off)", min_value=0, max_value=100, value=0)
-        near_r1 = st.number_input("Near R1 tag: within points (0 = off)", min_value=0.0, value=0.0, step=1.0)
+        cooldown_candles = st.number_input("Cooling Period (bars) after Target", min_value=0, value=5)
+        sl_cooldown_pct = st.number_input("SL Cooldown Drop %", min_value=0.1, value=5.0, step=0.1)
+        weak_move_pct = st.number_input("Min Profit % to Enforce SL Cooldown", min_value=0.0, value=1.0, step=0.1)
+        auto_hide_weak_entry = st.checkbox("Auto-Hide Weak SL Entry (< Min Profit %)", value=True)
 
-rule_values = dict(risk_per_trade=risk_per_trade, target_amount=target_amount, price_min=price_min,
-                   price_max=price_max, first_candle_max=first_candle_max, mode_a_candles=int(mode_a_candles),
-                   mode_b_candles=int(mode_b_candles), max_sweep_depth=max_sweep_depth, min_buffer=min_buffer,
-                   money_max_upper_wick_pct=money_wick or None, near_r1_points=near_r1 or None)
+rule_values = dict(
+    risk_per_trade=risk_per_trade,
+    target_amount=target_amount,
+    price_min=price_min,
+    price_max=price_max,
+    sl_pct_below_entry=sl_pct_below_entry,
+    use_sl_pct_below_entry=use_sl_pct_below_entry,
+    big_915_min_range_pct=big_915_min_range_pct,
+    max_sl_pts_100_to_200=max_sl_pts_100_to_200,
+    max_sl_pts_200_to_400=max_sl_pts_200_to_400,
+    skip_entry_above_400=skip_entry_above_400,
+    max_wait_candles=int(max_wait_candles),
+    use_fifty_pct_rule=use_fifty_pct_rule,
+    cooldown_candles=int(cooldown_candles),
+    sl_cooldown_pct=sl_cooldown_pct,
+    weak_move_pct=weak_move_pct,
+    auto_hide_weak_entry=auto_hide_weak_entry,
+)
 
 # =============================================================================
 # 6. HEADER + TOGGLES
