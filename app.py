@@ -9,13 +9,12 @@ from pathlib import Path
 import hashlib
 import hmac
 import io
-import math
 import re
 import secrets
 import sqlite3
 import threading
 import time
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 import pandas as pd
 import requests
 import streamlit as st
@@ -254,10 +253,13 @@ def sync_cookie():
 
 
 def disconnect_dhan():
+    worker = st.session_state.pop("worker", None)
+    if worker:
+        worker.stop()
     feed = st.session_state.pop("feed", None)
     if feed:
         feed.stop()
-    for key in ("dhan_client_id", "dhan_access_token", "paper_orders", "real_orders"):
+    for key in ("dhan_client_id", "dhan_access_token", "paper_orders", "real_orders", "placed_real_keys"):
         st.session_state.pop(key, None)
     st.session_state["real_trade_on"] = False
     st.session_state["paper_trade_on"] = True
@@ -685,7 +687,7 @@ def scan_day(strikes: dict, rules: Rules) -> list:
 
 
 # =============================================================================
-# 2. DHAN DATA  (instrument list, 1-minute candles, live prices)
+# 2. DHAN DATA + REAL ORDER EXECUTION VIA TRUEIP IPV6 PROXY
 # =============================================================================
 IST = timezone(timedelta(hours=5, minutes=30))
 SCRIP_URL = "https://images.dhan.co/api-data/api-scrip-master.csv"
@@ -744,6 +746,60 @@ def parse_candles(data, last: date) -> list:
         if when.date() <= last and MARKET_OPEN <= when.time() < MARKET_CLOSE:
             out.append(Candle(when, float(o), float(h), float(low), float(c)))
     return sorted(out)
+
+
+def place_real_buy(
+    client_id: str,
+    token: str,
+    security_id: int,
+    segment: str,
+    qty: int,
+    entry_price: float,
+    sl_price: float,
+    target_price: float,
+    proxy_url: str,
+    use_super_order: bool = True,
+) -> dict:
+    """Places a real BUY order on DhanHQ routed through the whitelisted TrueIP proxy."""
+    if not proxy_url:
+        raise RuntimeError("Enter your TrueIP Proxy URL in the sidebar to place real orders.")
+
+    headers = {
+        "Content-Type": "application/json",
+        "access-token": token,
+    }
+    proxies = {"http": proxy_url, "https": proxy_url}
+
+    if use_super_order:
+        url = "https://api.dhan.co/v2/super/orders"
+        payload = {
+            "dhanClientId": str(client_id),
+            "transactionType": "BUY",
+            "exchangeSegment": segment,
+            "productType": "INTRADAY",
+            "orderType": "LIMIT",
+            "securityId": str(security_id),
+            "quantity": int(qty),
+            "price": round(float(entry_price), 2),
+            "targetPrice": round(float(target_price), 2),
+            "stopLossPrice": round(float(sl_price), 2),
+            "trailingJump": 0.0,
+        }
+    else:
+        url = "https://api.dhan.co/v2/orders"
+        payload = {
+            "dhanClientId": str(client_id),
+            "transactionType": "BUY",
+            "exchangeSegment": segment,
+            "productType": "INTRADAY",
+            "orderType": "MARKET",
+            "securityId": str(security_id),
+            "quantity": int(qty),
+            "price": 0.0,
+        }
+
+    resp = requests.post(url, json=payload, headers=headers, proxies=proxies, timeout=15)
+    return resp.json()
 
 
 @st.cache_resource
@@ -832,7 +888,6 @@ class DayFeed:
         self.live = False
         self._lock = threading.Lock()
         self._stop = threading.Event()
-        self._thread = None
         self._last_read = time.monotonic()
         self._range = (0.0, float("inf"))
 
@@ -877,39 +932,13 @@ class DayFeed:
             raise RuntimeError("Dhan returned no option candles for this date.")
         self.updated_at = now_ist()
 
-    def keep_live(self, price_min: float, price_max: float):
-        self.live = True
+    def set_range(self, price_min: float, price_max: float, live: bool):
+        self.live = live
         self._last_read = time.monotonic()
         self._range = (price_min, price_max)
-        if self._thread is None or not self._thread.is_alive():
-            self._stop.clear()
-            self._thread = threading.Thread(target=self._run, daemon=True)
-            self._thread.start()
 
     def stop(self):
         self._stop.set()
-
-    def _run(self):
-        queue, done_minute, next_quote = [], None, 0.0
-        while not self._stop.is_set() and time.monotonic() - self._last_read < 180:
-            now = now_ist()
-            minute = now.replace(second=0, microsecond=0)
-            try:
-                if minute != done_minute and now.second >= 5:
-                    queue = sorted(self.ids, key=self._distance)
-                    done_minute = minute
-                if time.monotonic() >= next_quote and now.time() < MARKET_CLOSE:
-                    next_quote = time.monotonic() + 1.05
-                    self._update_prices()
-                if queue:
-                    self._update_candles(queue.pop(0))
-                elif now.time() >= dtime(15, 31) and done_minute == minute:
-                    break
-                else:
-                    self._stop.wait(0.2)
-            except Exception as e:
-                self.error, self.error_at = str(e), time.monotonic()
-                self._stop.wait(1)
 
     def _distance(self, label: str) -> float:
         low, high = self._range
@@ -966,6 +995,124 @@ class DayFeed:
         return view
 
 
+class LiveRefreshWorker:
+    """Runs silently every second in a background thread so UI never flashes."""
+
+    def __init__(
+        self,
+        feed: DayFeed,
+        scan_fn: Callable,
+        get_cfg: Callable[[], dict],
+        client_id: str,
+        access_token: str,
+        scan_date: date,
+    ):
+        self.feed = feed
+        self.scan_fn = scan_fn
+        self.get_cfg = get_cfg
+        self.client_id = client_id
+        self.access_token = access_token
+        self.scan_date = scan_date
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.placed_real_keys: set[tuple[str, str, str]] = set()
+        self.order_events: list[str] = []
+        self.snapshot: dict = {"trades": [], "view": {}, "prices": {}, "updated_at": None, "error": ""}
+
+    def start(self):
+        if self._thread is None or not self._thread.is_alive():
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def get_snapshot(self) -> dict:
+        with self._lock:
+            return {
+                "trades": list(self.snapshot["trades"]),
+                "view": dict(self.snapshot["view"]),
+                "prices": dict(self.snapshot["prices"]),
+                "updated_at": self.snapshot["updated_at"],
+                "error": self.snapshot["error"],
+                "order_events": list(self.order_events[-20:]),
+            }
+
+    def _is_market_live(self) -> bool:
+        now = now_ist()
+        return self.scan_date == now.date() and now.weekday() < 5 and MARKET_OPEN <= now.time() <= MARKET_CLOSE
+
+    def _run(self):
+        queue: list[str] = []
+        done_minute = None
+        next_quote = 0.0
+        while not self._stop.is_set():
+            cfg = self.get_cfg()
+            now = now_ist()
+            minute = now.replace(second=0, microsecond=0)
+            live_now = self._is_market_live()
+            try:
+                if live_now and minute != done_minute and now.second >= 5:
+                    queue = sorted(self.feed.ids, key=self.feed._distance)
+                    done_minute = minute
+                if live_now and time.monotonic() >= next_quote:
+                    next_quote = time.monotonic() + 1.05
+                    self.feed._update_prices()
+                if queue:
+                    self.feed._update_candles(queue.pop(0))
+
+                view = self.feed.day_view(cfg["timeframe"])
+                trades = self.scan_fn(view, cfg["rules"])
+
+                if cfg["real_trade_on"] and live_now:
+                    self._dispatch_real_orders(trades, cfg["proxy_url"], cfg["use_super_order"])
+
+                with self._lock:
+                    self.snapshot["trades"] = trades
+                    self.snapshot["view"] = view
+                    self.snapshot["prices"] = dict(self.feed.price)
+                    self.snapshot["updated_at"] = now
+                    self.snapshot["error"] = ""
+            except Exception as e:
+                with self._lock:
+                    self.snapshot["error"] = str(e)
+            self._stop.wait(1.0)
+
+    def _dispatch_real_orders(self, trades: list, proxy_url: str, use_super_order: bool):
+        for t in trades:
+            order_key = (self.scan_date.isoformat(), t.strike, f"{t.entry_time:%H:%M}")
+            if t.status != "OPEN" or order_key in self.placed_real_keys:
+                continue
+            sec_id = self.feed.ids.get(t.strike)
+            if not sec_id:
+                continue
+            try:
+                res = place_real_buy(
+                    client_id=self.client_id,
+                    token=self.access_token,
+                    security_id=sec_id,
+                    segment=self.feed.segment,
+                    qty=t.qty,
+                    entry_price=t.entry,
+                    sl_price=t.stop,
+                    target_price=t.target,
+                    proxy_url=proxy_url,
+                    use_super_order=use_super_order,
+                )
+                self.placed_real_keys.add(order_key)
+                if isinstance(res, dict) and (res.get("orderId") or res.get("status") == "success"):
+                    msg = f"{now_ist():%H:%M:%S} SENT: {t.strike} x {t.qty} @ ₹{t.entry:.2f}"
+                else:
+                    msg = f"{now_ist():%H:%M:%S} REJECTED: {t.strike} — {dhan_error(res)}"
+            except Exception as e:
+                self.placed_real_keys.add(order_key)
+                msg = f"{now_ist():%H:%M:%S} ERROR: {t.strike} — {e}"
+            with self._lock:
+                self.order_events.append(msg)
+
+
 # =============================================================================
 # 3. MARKET STATUS + MUTUALLY EXCLUSIVE MODE STATE
 # =============================================================================
@@ -981,6 +1128,7 @@ def market_badge() -> tuple[str, str]:
 
 st.session_state.setdefault("paper_trade_on", True)
 st.session_state.setdefault("real_trade_on", False)
+st.session_state.setdefault("trueip_proxy_url", "")
 
 
 def on_paper_toggle():
@@ -1061,7 +1209,7 @@ with st.sidebar:
         st.caption(f"User: **{st.session_state['lq_user']}**  •  Dhan: ••••{dhan_client_id[-4:]}")
         st.button("Change Dhan credentials", on_click=disconnect_dhan, width="stretch")
         st.button("Logout", on_click=logout, width="stretch")
-    with st.expander("⚙️ Scanner", expanded=True):
+    with st.expander("⚙️ Scanner & TrueIP Proxy", expanded=True):
         index_choice = st.selectbox("Index", ["NIFTY", "SENSEX"])
         scan_date = st.date_input("Scan Date", value=now_ist().date())
         try:
@@ -1080,6 +1228,14 @@ with st.sidebar:
         price_min = st.number_input("Min option price (₹)", value=110, step=10)
         price_max = st.number_input("Max option price (₹)", value=210, step=10)
         each_side = st.slider("Strikes searched each side", 6, 20, 12)
+        proxy_in = st.text_input(
+            "TrueIP Proxy URL (IPv6)",
+            value=st.session_state["trueip_proxy_url"],
+            type="password",
+            placeholder="http://u1587_7f881963:PASSWORD@ipv6-mumbai.trueip.in:11587",
+        )
+        st.session_state["trueip_proxy_url"] = proxy_in.strip()
+        use_super_order = st.checkbox("Use Super Order (Entry + SL + Target)", value=True)
     with st.expander("📐 LEO Quanta Rules", expanded=True):
         big_915_min_range_pct = st.number_input("Big 9:15 Candle Threshold (%)", min_value=0.5, value=5.0, step=0.5)
         max_wait_candles = st.number_input("Max Candles After Lower Candle", min_value=1, max_value=30, value=12)
@@ -1119,8 +1275,8 @@ rule_values = dict(
 # 6. HEADER + TOGGLES
 # =============================================================================
 active_mode = "REAL" if st.session_state["real_trade_on"] else ("PAPER" if st.session_state["paper_trade_on"] else "OFF")
-mode_label = {"REAL": "REAL (ORDERS OFF)", "PAPER": "PAPER TRADE ON", "OFF": "BOT PAUSED"}[active_mode]
-mode_color = {"REAL": "yellow", "PAPER": "blue", "OFF": "yellow"}[active_mode]
+mode_label = {"REAL": "REAL TRADE ON", "PAPER": "PAPER TRADE ON", "OFF": "BOT PAUSED"}[active_mode]
+mode_color = {"REAL": "green", "PAPER": "blue", "OFF": "yellow"}[active_mode]
 mkt_label, mkt_color = market_badge()
 st.markdown(
     f"""
@@ -1146,11 +1302,11 @@ with m_right:
     st.markdown(f'<div class="{r_cls}"><b>💸 REAL TRADE (DhanHQ NSE)</b> — Turning ON auto-turns Paper OFF</div>', unsafe_allow_html=True)
     st.toggle("ON REAL TRADE", key="real_trade_on", on_change=on_real_toggle)
 if active_mode == "REAL":
-    st.warning("Real orders are NOT switched on in this version. No order is sent to Dhan. Signals are shown only.")
+    st.error("REAL TRADE ACTIVE: Live orders will be sent to DhanHQ through your TrueIP IPv6 proxy.")
 
 
 # =============================================================================
-# 7. LIVE PANEL (refreshes every second only for today's market hours)
+# 7. DASHBOARD PANEL (Silent background refresh, zero page flashing)
 # =============================================================================
 def is_live() -> bool:
     now = now_ist()
@@ -1176,17 +1332,15 @@ def order_book(client_id, token):
 
 
 def drop_feed():
+    worker = st.session_state.pop("worker", None)
+    if worker:
+        worker.stop()
     feed = st.session_state.pop("feed", None)
     if feed:
         feed.stop()
 
 
-today = now_ist()
-waiting = scan_date == today.date() and today.weekday() < 5 and today.strftime("%H:%M") < "09:16"
-
-
-@st.fragment(run_every="1s" if (is_live() or waiting) else None)
-def live_panel():
+def render_dashboard():
     funds = fund_limits(dhan_client_id, dhan_access_token) or (0.0, 0.0, 0.0)
     st.markdown(
         f"""<div class="cap-grid">
@@ -1209,19 +1363,22 @@ def live_panel():
 
     signature = (dhan_client_id, dhan_access_token, index_choice, scan_date, each_side, expiry_choice)
     feed = st.session_state.get("feed")
-    if st.button("🔄 Reload full day"):
+    col_btn, col_sync = st.columns([1.2, 4])
+    with col_btn:
+        reload_clicked = st.button("🔄 Reload full day / Sync UI")
+    if reload_clicked:
         st.session_state.pop("scan_failed", None)
         feed = None
+
     if feed is None or st.session_state.get("feed_signature") != signature:
         failed = st.session_state.get("scan_failed")
         if failed and failed[0] == signature and time.time() - failed[1] < 15:
             st.error(failed[2] + " Retrying shortly.")
             return
         try:
-            with st.spinner("Loading the day's candles for CE and PE strikes (about 20 seconds)..."):
+            with st.spinner("Loading the day's candles for CE and PE strikes..."):
                 drop_feed()
-                feed = DayFeed(DhanData(dhan_client_id, dhan_access_token), index_choice, scan_date, each_side,
-                               expiry_choice)
+                feed = DayFeed(DhanData(dhan_client_id, dhan_access_token), index_choice, scan_date, each_side, expiry_choice)
                 feed.load(load_contracts(index_choice))
         except Exception as e:
             st.session_state["scan_failed"] = (signature, time.time(), str(e))
@@ -1230,25 +1387,45 @@ def live_panel():
         st.session_state["feed"], st.session_state["feed_signature"] = feed, signature
 
     live = is_live()
-    if live:
-        feed.keep_live(price_min, price_max)
+    feed.set_range(price_min, price_max, live)
     rules = Rules(lot_size=feed.lot_size, **rule_values)
-    view = feed.day_view(timeframe)
-    day_trades = scan_day(view, rules)
 
-    status = f"LIVE • last price {feed.updated_at:%H:%M:%S}" if live else "PAST / CLOSED DAY • loaded once"
-    checked = list(feed.sides.values())
-    st.caption(f"{status} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles • "
-               f"Checked every time: CE {checked.count('CE')} strikes, PE {checked.count('PE')} strikes")
-    if (feed.expiry - scan_date).days > 7:
-        st.warning(f"These are {feed.expiry:%d %b %Y} contracts. Make sure your TradingView chart shows the same expiry.")
-    if feed.error and time.monotonic() - feed.error_at < 15:
-        st.error(feed.error)
+    worker = st.session_state.get("worker")
+    if worker is None or st.session_state.get("worker_signature") != signature:
+        if worker:
+            worker.stop()
+        worker = LiveRefreshWorker(
+            feed=feed,
+            scan_fn=scan_day,
+            get_cfg=lambda: {
+                "timeframe": timeframe,
+                "rules": Rules(lot_size=feed.lot_size, **rule_values),
+                "real_trade_on": st.session_state["real_trade_on"],
+                "proxy_url": st.session_state["trueip_proxy_url"],
+                "use_super_order": use_super_order,
+            },
+            client_id=dhan_client_id,
+            access_token=dhan_access_token,
+            scan_date=scan_date,
+        )
+        worker.start()
+        st.session_state["worker"] = worker
+        st.session_state["worker_signature"] = signature
+
+    snap = worker.get_snapshot()
+    view = snap["view"] or feed.day_view(timeframe)
+    day_trades = snap["trades"] if snap["view"] else scan_day(view, rules)
+    live_prices = snap["prices"] or dict(feed.price)
+    last_tick = snap["updated_at"] or feed.updated_at
+
+    with col_sync:
+        status = f"BACKGROUND LIVE (1s silent) • last tick {last_tick:%H:%M:%S}" if (live and last_tick) else "PAST / CLOSED DAY"
+        st.caption(f"{status} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles")
+
+    if snap["error"]:
+        st.warning(f"Backend refresh note: {snap['error']}")
     if feed.failed:
         st.warning("Some strikes did not load. Press Reload full day. " + "; ".join(feed.failed[:3]))
-    no_history = [label for label, prev in feed.prev.items() if prev is None]
-    if no_history:
-        st.caption(f"No previous-day data, so not checked: {', '.join(no_history)}")
 
     trades = pd.DataFrame([t.row() for t in day_trades])
     status_col = trades["Status"] if not trades.empty else pd.Series(dtype=str)
@@ -1268,7 +1445,7 @@ def live_panel():
         unsafe_allow_html=True,
     )
 
-    title = "📝 Paper Trade Log" if active_mode == "PAPER" else "📜 Signal Log"
+    title = "📝 Paper Trade Log" if active_mode == "PAPER" else "📜 Signal / Real Trade Log"
     title += f" • {timeframe}-min candles • {feed.expiry:%d %b} expiry"
     st.markdown(f'<div class="lq-section-header"><span class="lq-section-title">{title}</span></div>', unsafe_allow_html=True)
     if trades.empty:
@@ -1276,43 +1453,42 @@ def live_panel():
     else:
         render_trade_log_html(trades)
 
+    if snap["order_events"]:
+        st.markdown('<div class="lq-section-header"><span class="lq-section-title">📡 Backend Order Dispatch Log</span></div>', unsafe_allow_html=True)
+        for ev in snap["order_events"]:
+            st.code(ev, language=None)
+
     st.markdown('<div class="lq-section-header"><span class="lq-section-title">🔍 Check one strike (compare with its TradingView chart)</span></div>', unsafe_allow_html=True)
     pick = st.selectbox("Strike", sorted(view), index=None, placeholder="Choose a strike, for example 25650 PE", key="check_strike")
     if pick:
         side, prev, bars, unfinished = view[pick]
         own = run_strike(bars, prev, rules, pick, side, unfinished)
-        st.caption(f"All signals of {pick}, expiry {feed.expiry:%d %b %Y}. "
-                   "No price filter and no one-strike-per-side rule here.")
+        st.caption(f"All signals of {pick}, expiry {feed.expiry:%d %b %Y}.")
         if own:
             render_trade_log_html(pd.DataFrame([t.row() for t in own]))
         else:
             st.info("No entry on this strike.")
         st.caption("Levels: " + "  •  ".join(f"{name} {value:.2f}" for name, value in levels(*prev).items()))
-        with st.expander("First 15 candles"):
-            st.dataframe(pd.DataFrame([{"Time": f"{b.time:%H:%M}", "Open": b.open, "High": b.high,
-                                        "Low": b.low, "Close": b.close} for b in bars[:15]]),
-                         hide_index=True, width="stretch")
 
-    rows, level_rows = [], []
+    rows = []
     for label, (side, prev, bars, _) in view.items():
         mine = trades[trades["Strike"] == label] if not trades.empty else trades
         in_range = any(b.low <= price_max and b.high >= price_min for b in bars)
         if not (in_range or len(mine)):
             continue
-        rows.append({"Strike": label, "Type": side, "9:15 Price (₹)": bars[0].open,
-                     "Last Price (₹)": feed.price.get(label, bars[-1].close),
-                     "Entries": len(mine),
-                     "Target Hit": int((mine["Status"] == "TARGET HIT").sum()) if len(mine) else 0,
-                     "SL Hit": int((mine["Status"] == "SL HIT").sum()) if len(mine) else 0,
-                     "Net P&L (₹)": float(mine["P&L (₹)"].sum()) if len(mine) else 0.0})
-        lv = levels(*prev)
-        level_rows.append({"Strike": label, "Prev High": prev[0], "Prev Low": prev[1], "Prev Close": prev[2],
-                           **{name: lv[name] for name in ("P", "R1", "R2", "S1", "S2", "S3", "PDC/2")}})
+        rows.append({
+            "Strike": label,
+            "Type": side,
+            "9:15 Price (₹)": bars[0].open,
+            "Last Price (₹)": live_prices.get(label, bars[-1].close),
+            "Entries": len(mine),
+            "Target Hit": int((mine["Status"] == "TARGET HIT").sum()) if len(mine) else 0,
+            "SL Hit": int((mine["Status"] == "SL HIT").sum()) if len(mine) else 0,
+            "Net P&L (₹)": float(mine["P&L (₹)"].sum()) if len(mine) else 0.0,
+        })
     st.markdown(f'<div class="lq-section-header"><span class="lq-section-title">🎯 Strikes that traded in ₹{price_min}-{price_max} (CE + PE)</span></div>', unsafe_allow_html=True)
     if rows:
         render_strike_table_html(pd.DataFrame(rows).sort_values("Strike"))
-        with st.expander("🔎 Levels used for these strikes (compare with TradingView)"):
-            st.dataframe(pd.DataFrame(level_rows).sort_values("Strike").round(2), hide_index=True, width="stretch")
     else:
         st.info("No strike has traded in your price range.")
 
@@ -1325,4 +1501,4 @@ def live_panel():
             st.info("No orders in your DhanHQ order book today.")
 
 
-live_panel()
+render_dashboard()
