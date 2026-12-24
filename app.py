@@ -1144,7 +1144,7 @@ class LiveRefreshWorker:
     ):
         self.feed = feed
         self.scan_fn = scan_fn
-        self.get_cfg = get_cfg
+        self._get_cfg_cb = get_cfg
         self.client_id = client_id
         self.access_token = access_token
         self.scan_date = scan_date
@@ -1153,7 +1153,21 @@ class LiveRefreshWorker:
         self._thread: threading.Thread | None = None
         self.placed_real_keys: set[tuple[str, str, str]] = set()
         self.order_events: list[str] = []
+        self._latest_cfg: dict | None = None
         self.snapshot: dict = {"trades": [], "view": {}, "prices": {}, "updated_at": None, "error": ""}
+
+    def update_config(self, cfg: dict):
+        with self._lock:
+            self._latest_cfg = dict(cfg)
+
+    def _safe_cfg(self) -> dict | None:
+        with self._lock:
+            if self._latest_cfg is not None:
+                return dict(self._latest_cfg)
+        try:
+            return self._get_cfg_cb()
+        except Exception:
+            return None
 
     def start(self):
         with self._lock:
@@ -1193,7 +1207,11 @@ class LiveRefreshWorker:
             minute = now.replace(second=0, microsecond=0)
             live_now = self._is_market_live()
             try:
-                cfg = self.get_cfg()
+                cfg = self._safe_cfg()
+                if not cfg:
+                    self._stop.wait(1.0)
+                    continue
+
                 if live_now and minute != done_minute and now.second >= 5:
                     with self.feed._lock:
                         ids_snapshot = list(self.feed.ids.keys())
@@ -1208,7 +1226,7 @@ class LiveRefreshWorker:
                 view = self.feed.day_view(cfg["timeframe"])
                 trades = self.scan_fn(view, cfg["rules"])
 
-                if cfg.get("real_trade_on") and live_now:
+                if bool(cfg.get("real_trade_on", False)) and live_now:
                     self._dispatch_real_orders(
                         trades,
                         (cfg.get("proxy_url") or "").strip(),
@@ -1292,12 +1310,12 @@ st.session_state.setdefault("trueip_proxy_url", DEFAULT_TRUEIP_PROXY)
 
 
 def on_paper_toggle():
-    if st.session_state["paper_trade_on"]:
+    if st.session_state.get("paper_trade_on"):
         st.session_state["real_trade_on"] = False
 
 
 def on_real_toggle():
-    if st.session_state["real_trade_on"]:
+    if st.session_state.get("real_trade_on"):
         st.session_state["paper_trade_on"] = False
 
 
@@ -1453,7 +1471,9 @@ rule_values = dict(
 # =============================================================================
 # 6. HEADER + LIVE 1S CLOCK + TOKEN REMINDER + TOGGLES
 # =============================================================================
-active_mode = "REAL" if st.session_state["real_trade_on"] else ("PAPER" if st.session_state["paper_trade_on"] else "OFF")
+real_on_now = bool(st.session_state.get("real_trade_on", False))
+paper_on_now = bool(st.session_state.get("paper_trade_on", True))
+active_mode = "REAL" if real_on_now else ("PAPER" if paper_on_now else "OFF")
 mode_label = {"REAL": "REAL TRADE ON", "PAPER": "PAPER TRADE ON", "OFF": "BOT PAUSED"}[active_mode]
 mode_color = {"REAL": "green", "PAPER": "blue", "OFF": "yellow"}[active_mode]
 mkt_label, mkt_color = market_badge()
@@ -1504,11 +1524,11 @@ elif tok_info["status"] == "expiring_soon":
 
 m_left, m_right = st.columns(2)
 with m_left:
-    p_cls = "mode-card paper-active" if st.session_state["paper_trade_on"] else "mode-card"
+    p_cls = "mode-card paper-active" if paper_on_now else "mode-card"
     st.markdown(f'<div class="{p_cls}"><b>📝 PAPER TRADE</b> — Turning ON auto-turns Real OFF</div>', unsafe_allow_html=True)
     st.toggle("ON PAPER TRADE", key="paper_trade_on", on_change=on_paper_toggle)
 with m_right:
-    r_cls = "mode-card real-active" if st.session_state["real_trade_on"] else "mode-card"
+    r_cls = "mode-card real-active" if real_on_now else "mode-card"
     st.markdown(f'<div class="{r_cls}"><b>💸 REAL TRADE (DhanHQ NSE)</b> — Turning ON auto-turns Paper OFF</div>', unsafe_allow_html=True)
     st.toggle("ON REAL TRADE", key="real_trade_on", on_change=on_real_toggle)
 if active_mode == "REAL":
@@ -1600,6 +1620,13 @@ def render_dashboard():
     live = is_live()
     feed.set_range(price_min, price_max, live)
     rules = Rules(lot_size=feed.lot_size, **rule_values)
+    current_cfg = {
+        "timeframe": timeframe,
+        "rules": rules,
+        "real_trade_on": bool(st.session_state.get("real_trade_on", False)),
+        "proxy_url": str(st.session_state.get("trueip_proxy_url") or DEFAULT_TRUEIP_PROXY),
+        "use_super_order": bool(use_super_order),
+    }
 
     worker = st.session_state.get("worker")
     if worker is None or st.session_state.get("worker_signature") != signature:
@@ -1608,22 +1635,19 @@ def render_dashboard():
         worker = LiveRefreshWorker(
             feed=feed,
             scan_fn=scan_day,
-            get_cfg=lambda: {
-                "timeframe": timeframe,
-                "rules": Rules(lot_size=feed.lot_size, **rule_values),
-                "real_trade_on": st.session_state["real_trade_on"],
-                "proxy_url": st.session_state["trueip_proxy_url"],
-                "use_super_order": use_super_order,
-            },
+            get_cfg=lambda c=current_cfg: c,
             client_id=dhan_client_id,
             access_token=dhan_access_token,
             scan_date=scan_date,
         )
+        worker.update_config(current_cfg)
         worker.start()
         st.session_state["worker"] = worker
         st.session_state["worker_signature"] = signature
-    elif not worker.is_alive():
-        worker.start()
+    else:
+        worker.update_config(current_cfg)
+        if not worker.is_alive():
+            worker.start()
 
     snap = worker.get_snapshot()
     view = snap["view"] or feed.day_view(timeframe)
