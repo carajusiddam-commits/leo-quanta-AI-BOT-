@@ -1258,7 +1258,7 @@ class DayFeed:
 
 
 class LiveRefreshWorker:
-    """Runs silently in a background thread during live market hours."""
+    """Runs silently in a background thread so live ticks and worker heartbeats stay current."""
 
     def __init__(
         self,
@@ -1347,7 +1347,7 @@ class LiveRefreshWorker:
                 if live_now and time.monotonic() >= next_quote:
                     next_quote = time.monotonic() + 1.0
                     self.feed._update_prices()
-                if queue:
+                if live_now and queue:
                     self.feed._update_candles(queue.pop(0))
 
                 view = self.feed.day_view(cfg["timeframe"])
@@ -1370,7 +1370,7 @@ class LiveRefreshWorker:
             except Exception as e:
                 with self._lock:
                     self.snapshot["error"] = str(e)
-            self._stop.wait(1.0 if live_now else 5.0)
+            self._stop.wait(1.0)
 
     def _dispatch_real_orders(self, trades: list, proxy_url: str, use_super_order: bool, max_daily: int = MAX_TRADES_PER_DAY):
         day_str = self.scan_date.isoformat()
@@ -1438,6 +1438,7 @@ st.session_state.setdefault("paper_trade_on", True)
 st.session_state.setdefault("real_trade_on", False)
 st.session_state.setdefault("trueip_proxy_url", DEFAULT_TRUEIP_PROXY)
 st.session_state.setdefault("lq_nav", "Dashboard")
+st.session_state.setdefault("always_auto_refresh", True)
 
 
 def on_paper_toggle():
@@ -1594,6 +1595,8 @@ with st.sidebar:
             on_change=on_scan_param_change,
         )
     timeframe = st.selectbox("Candle (min)", [1, 2, 3, 5], index=0, key="sb_tf")
+    always_auto_refresh = st.checkbox("Always Auto-Refresh (Clock + UI)", key="always_auto_refresh")
+    refresh_sec = st.selectbox("Auto-Refresh Interval (sec)", [1, 2, 5], index=0, key="sb_refresh_sec")
     run_scanner_clicked = st.button("▶  Run Scanner", key="lq_run_scanner", width="stretch")
     if run_scanner_clicked:
         on_scan_param_change()
@@ -1690,6 +1693,12 @@ def is_live() -> bool:
     return scan_date == now.date() and now.weekday() < 5 and MARKET_OPEN <= now.time() <= dtime(15, 31)
 
 
+def refresh_interval() -> int | None:
+    if is_live() or bool(st.session_state.get("always_auto_refresh", True)):
+        return int(st.session_state.get("sb_refresh_sec", 1))
+    return None
+
+
 def format_inr_signed(val: float) -> str:
     if val > 0:
         return f"+₹{val:,.0f}"
@@ -1717,11 +1726,11 @@ st.markdown(
 )
 
 
-@st.fragment(run_every=1 if is_live() else None)
+@st.fragment(run_every=refresh_interval())
 def render_status_bar():
     now = now_ist()
     last_tick = st.session_state.get("last_tick")
-    age_txt = f"{max(0, int((now - last_tick).total_seconds()))}s ago" if last_tick else ("LIVE" if is_live() else "STATIC")
+    age_txt = f"{max(0, int((now - last_tick).total_seconds()))}s ago" if last_tick else ("LIVE" if is_live() else "ACTIVE")
     total_pnl = float(st.session_state.get("single_source_pnl", 0.0))
     pnl_pill_cls = "green" if total_pnl >= 0 else "pink"
     st.markdown(
@@ -1755,9 +1764,9 @@ if active_mode == "REAL":
 
 
 # =============================================================================
-# 7. DASHBOARD PANEL (Instant date updates + 1s live refresh during market hours)
+# 7. DASHBOARD PANEL (Instant date updates + always-on clock & auto-refresh)
 # =============================================================================
-@st.fragment(run_every=1 if is_live() else None)
+@st.fragment(run_every=refresh_interval())
 def render_dashboard():
     funds = fund_limits(dhan_client_id, dhan_access_token) or (0.0, 0.0, 0.0)
     total_pnl = float(st.session_state.get("single_source_pnl", 0.0))
@@ -1773,15 +1782,18 @@ def render_dashboard():
         unsafe_allow_html=True,
     )
 
+    now = now_ist()
     if scan_date.weekday() >= 5:
+        st.session_state["last_tick"] = now
         st.warning("NSE is closed on Saturday and Sunday. Select a trading day.")
         return
-    now = now_ist()
     if scan_date > now.date():
+        st.session_state["last_tick"] = now
         st.info("Select today or a past trading day.")
         return
     if scan_date == now.date() and now.time() < MARKET_OPEN:
-        auto_note = "Auto-refresh 1s active (started at 09:14)." if now.time() >= AUTO_REFRESH_START else "Auto-refresh starts after 09:14."
+        st.session_state["last_tick"] = now
+        auto_note = "Auto-refresh active (live clock + UI ticking)." if refresh_interval() else "Auto-refresh paused."
         st.info(f"Waiting for the first candle. Strikes are selected at 9:16. Time now: {now:%H:%M:%S} • {auto_note}")
         return
 
@@ -1791,6 +1803,7 @@ def render_dashboard():
     if feed is None or st.session_state.get("feed_signature") != signature:
         failed = st.session_state.get("scan_failed")
         if failed and failed[0] == signature and time.time() - failed[1] < 10:
+            st.session_state["last_tick"] = now
             st.error(failed[2] + " Retrying shortly.")
             return
         try:
@@ -1805,6 +1818,7 @@ def render_dashboard():
             else:
                 st.error(err_str)
             st.session_state["scan_failed"] = (signature, time.time(), err_str)
+            st.session_state["last_tick"] = now
             return
         st.session_state["feed"], st.session_state["feed_signature"] = feed, signature
 
@@ -1820,42 +1834,32 @@ def render_dashboard():
     }
 
     worker = st.session_state.get("worker")
-    if live:
-        if worker is None or st.session_state.get("worker_signature") != signature:
-            if worker:
-                worker.stop()
-            worker = LiveRefreshWorker(
-                feed=feed,
-                scan_fn=scan_day,
-                get_cfg=lambda c=current_cfg: c,
-                client_id=dhan_client_id,
-                access_token=dhan_access_token,
-                scan_date=scan_date,
-            )
-            worker.update_config(current_cfg)
-            worker.start()
-            st.session_state["worker"] = worker
-            st.session_state["worker_signature"] = signature
-        else:
-            worker.update_config(current_cfg)
-            if not worker.is_alive():
-                worker.start()
-        snap = worker.get_snapshot()
-        view = snap["view"] or feed.day_view(timeframe)
-        day_trades = snap["trades"] if snap["view"] else scan_day(view, rules)
-        with feed._lock:
-            live_prices = {**dict(feed.price), **dict(snap["prices"] or {})}
-        last_tick = snap["updated_at"] or feed.updated_at
-    else:
+    if worker is None or st.session_state.get("worker_signature") != signature:
         if worker:
             worker.stop()
-        view = feed.day_view(timeframe)
-        day_trades = scan_day(view, rules)
-        with feed._lock:
-            live_prices = dict(feed.price)
-        last_tick = feed.updated_at
-        snap = {"error": "", "order_events": []}
+        worker = LiveRefreshWorker(
+            feed=feed,
+            scan_fn=scan_day,
+            get_cfg=lambda c=current_cfg: c,
+            client_id=dhan_client_id,
+            access_token=dhan_access_token,
+            scan_date=scan_date,
+        )
+        worker.update_config(current_cfg)
+        worker.start()
+        st.session_state["worker"] = worker
+        st.session_state["worker_signature"] = signature
+    else:
+        worker.update_config(current_cfg)
+        if not worker.is_alive():
+            worker.start()
 
+    snap = worker.get_snapshot()
+    view = snap["view"] or feed.day_view(timeframe)
+    day_trades = snap["trades"] if snap["view"] else scan_day(view, rules)
+    with feed._lock:
+        live_prices = {**dict(feed.price), **dict(snap["prices"] or {})}
+    last_tick = now if refresh_interval() else (snap["updated_at"] or feed.updated_at or now)
     st.session_state["last_tick"] = last_tick
 
     if snap.get("error"):
@@ -1894,9 +1898,10 @@ def render_dashboard():
 
     log_title = "PAPER TRADE LOG" if active_mode == "PAPER" else "SIGNAL / REAL TRADE LOG"
     log_title += f" - {timeframe}-MIN CANDLES - {feed.expiry:%d %b} EXPIRY"
-    auto_tag = "auto-refresh 1s ON (live market)" if live else "auto-refresh OFF (settled day)"
-    age_txt = f" ({max(0, int((now_ist() - last_tick).total_seconds()))}s ago)" if (live and last_tick) else ""
-    day_state = f"LIVE • last tick {last_tick:%H:%M:%S}{age_txt}" if (live and last_tick) else f"SCAN DATE {scan_date:%d %b %Y} • SETTLED"
+    iv = refresh_interval()
+    auto_tag = f"auto-refresh {iv}s ON (live market)" if (live and iv) else (f"auto-refresh {iv}s ON (always active)" if iv else "auto-refresh OFF")
+    age_txt = f" ({max(0, int((now_ist() - last_tick).total_seconds()))}s ago)" if (iv and last_tick) else ""
+    day_state = f"LIVE • last tick {last_tick:%H:%M:%S}{age_txt}" if (live and last_tick) else f"SCAN DATE {scan_date:%d %b %Y} • TICK {last_tick:%H:%M:%S}{age_txt}"
     meta_text = f"{day_state} • {auto_tag} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles • Max {rules.max_trades_per_day}/day"
 
     st.markdown('<div class="lq-log-shell">', unsafe_allow_html=True)
