@@ -551,6 +551,7 @@ st.markdown(
 # 1. LEO QUANTA RULES (Exact Pine Script v6 BUSINESSMAN — Smart Levels rules)
 # =============================================================================
 EPS = 1e-9
+MAX_TRADES_PER_DAY = 10
 
 
 class Candle(NamedTuple):
@@ -582,6 +583,7 @@ class Rules:
     sl_cooldown_pct: float = 5.0
     weak_move_pct: float = 1.0
     auto_hide_weak_entry: bool = True
+    max_trades_per_day: int = MAX_TRADES_PER_DAY
     price_min: float = 110.0
     price_max: float = 210.0
     mintick: float = 0.05
@@ -809,7 +811,9 @@ def scan_day(strikes: dict, rules: Rules) -> list:
     best: dict = {}
     for t in sorted(found, key=lambda t: (t.entry - t.stop) / t.entry):
         best.setdefault((t.side, t.entry_time), t)
-    return sorted(best.values(), key=lambda t: (t.entry_time, t.side))
+    ordered = sorted(best.values(), key=lambda t: (t.entry_time, t.side))
+    max_daily = max(0, int(getattr(rules, "max_trades_per_day", MAX_TRADES_PER_DAY)))
+    return ordered[:max_daily]
 
 
 # =============================================================================
@@ -1257,6 +1261,7 @@ class LiveRefreshWorker:
                         trades,
                         (cfg.get("proxy_url") or "").strip(),
                         bool(cfg.get("use_super_order", True)),
+                        int(getattr(cfg["rules"], "max_trades_per_day", MAX_TRADES_PER_DAY)),
                     )
 
                 with self._lock:
@@ -1270,14 +1275,18 @@ class LiveRefreshWorker:
                     self.snapshot["error"] = str(e)
             self._stop.wait(1.0)
 
-    def _dispatch_real_orders(self, trades: list, proxy_url: str, use_super_order: bool):
+    def _dispatch_real_orders(self, trades: list, proxy_url: str, use_super_order: bool, max_daily: int = MAX_TRADES_PER_DAY):
+        day_str = self.scan_date.isoformat()
         for t in trades:
-            order_key = (self.scan_date.isoformat(), t.strike, f"{t.entry_time:%H:%M}")
+            order_key = (day_str, t.strike, f"{t.entry_time:%H:%M}")
             if t.status != "OPEN":
                 continue
             with self._lock:
                 already_handled = order_key in self.placed_real_keys
+                day_placed_count = sum(1 for k in self.placed_real_keys if k[0] == day_str)
             if already_handled:
+                continue
+            if day_placed_count >= max_daily:
                 continue
             sec_id = self.feed.ids.get(t.strike)
             if not sec_id:
@@ -1473,6 +1482,7 @@ with st.sidebar:
         use_fifty_pct_rule = st.checkbox("Apply 50% Lower-Candle Range Rule", value=True)
         risk_per_trade = st.number_input("Risk Per Trade (₹)", value=2500, step=500)
         target_amount = st.number_input("Target Profit (₹)", value=10000, step=500)
+        max_trades_per_day = st.number_input("Max Trades Per Day", min_value=1, max_value=50, value=MAX_TRADES_PER_DAY, step=1)
         cooldown_candles = st.number_input("Cooling Period (bars) after Target", min_value=0, value=5)
         sl_cooldown_pct = st.number_input("SL Cooldown Drop %", min_value=0.1, value=5.0, step=0.1)
         weak_move_pct = st.number_input("Min Profit % to Enforce SL Cooldown", min_value=0.0, value=1.0, step=0.1)
@@ -1491,6 +1501,7 @@ rule_values = dict(
     skip_entry_above_400=skip_entry_above_400,
     max_wait_candles=int(max_wait_candles),
     use_fifty_pct_rule=use_fifty_pct_rule,
+    max_trades_per_day=int(max_trades_per_day),
     cooldown_candles=int(cooldown_candles),
     sl_cooldown_pct=sl_cooldown_pct,
     weak_move_pct=weak_move_pct,
@@ -1697,7 +1708,7 @@ def render_dashboard():
         auto_tag = "auto-refresh 1s ON (after 09:14)" if is_after_914_today() else "auto-refresh OFF (before 09:14)"
         age_txt = f" ({max(0, int((now_ist() - last_tick).total_seconds()))}s ago)" if last_tick else ""
         status = f"LIVE • last tick {last_tick:%H:%M:%S}{age_txt} • {auto_tag}" if (live and last_tick) else f"PAST / CLOSED DAY • {auto_tag}"
-        st.caption(f"{status} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles")
+        st.caption(f"{status} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles • Max {rules.max_trades_per_day}/day")
 
     if snap["error"]:
         if is_token_error_text(snap["error"]):
