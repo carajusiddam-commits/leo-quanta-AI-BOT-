@@ -921,7 +921,6 @@ def place_real_buy(
         if isinstance(res, dict) and (res.get("orderId") or res.get("status") == "success"):
             return res
 
-    # Standard intraday MARKET BUY order via /v2/orders
     std_url = "https://api.dhan.co/v2/orders"
     std_payload = {
         "dhanClientId": str(client_id),
@@ -1157,10 +1156,15 @@ class LiveRefreshWorker:
         self.snapshot: dict = {"trades": [], "view": {}, "prices": {}, "updated_at": None, "error": ""}
 
     def start(self):
-        if self._thread is None or not self._thread.is_alive():
-            self._stop.clear()
-            self._thread = threading.Thread(target=self._run, daemon=True)
-            self._thread.start()
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._stop.clear()
+                self._thread = threading.Thread(target=self._run, daemon=True)
+                self._thread.start()
+
+    def is_alive(self) -> bool:
+        with self._lock:
+            return self._thread is not None and self._thread.is_alive()
 
     def stop(self):
         self._stop.set()
@@ -1185,13 +1189,15 @@ class LiveRefreshWorker:
         done_minute = None
         next_quote = 0.0
         while not self._stop.is_set():
-            cfg = self.get_cfg()
             now = now_ist()
             minute = now.replace(second=0, microsecond=0)
             live_now = self._is_market_live()
             try:
+                cfg = self.get_cfg()
                 if live_now and minute != done_minute and now.second >= 5:
-                    queue = sorted(self.feed.ids, key=self.feed._distance)
+                    with self.feed._lock:
+                        ids_snapshot = list(self.feed.ids.keys())
+                    queue = sorted(ids_snapshot, key=self.feed._distance)
                     done_minute = minute
                 if live_now and time.monotonic() >= next_quote:
                     next_quote = time.monotonic() + 1.05
@@ -1202,8 +1208,12 @@ class LiveRefreshWorker:
                 view = self.feed.day_view(cfg["timeframe"])
                 trades = self.scan_fn(view, cfg["rules"])
 
-                if cfg["real_trade_on"] and live_now:
-                    self._dispatch_real_orders(trades, cfg["proxy_url"], cfg["use_super_order"])
+                if cfg.get("real_trade_on") and live_now:
+                    self._dispatch_real_orders(
+                        trades,
+                        (cfg.get("proxy_url") or "").strip(),
+                        bool(cfg.get("use_super_order", True)),
+                    )
 
                 with self._lock:
                     self.snapshot["trades"] = trades
@@ -1219,7 +1229,11 @@ class LiveRefreshWorker:
     def _dispatch_real_orders(self, trades: list, proxy_url: str, use_super_order: bool):
         for t in trades:
             order_key = (self.scan_date.isoformat(), t.strike, f"{t.entry_time:%H:%M}")
-            if t.status != "OPEN" or order_key in self.placed_real_keys:
+            if t.status != "OPEN":
+                continue
+            with self._lock:
+                already_handled = order_key in self.placed_real_keys
+            if already_handled:
                 continue
             sec_id = self.feed.ids.get(t.strike)
             if not sec_id:
@@ -1246,13 +1260,15 @@ class LiveRefreshWorker:
                     correlation_id=corr_id,
                 )
                 if isinstance(res, dict) and (res.get("orderId") or res.get("status") == "success"):
-                    self.placed_real_keys.add(order_key)
+                    with self._lock:
+                        self.placed_real_keys.add(order_key)
                     msg = f"{now_ist():%H:%M:%S} SENT: {t.strike} x {t.qty} @ ₹{t.entry:.2f} | ID: {res.get('orderId', 'OK')}"
                 else:
-                    self.placed_real_keys.add(order_key)
-                    msg = f"{now_ist():%H:%M:%S} REJECTED: {t.strike} — {dhan_error(res)} | RAW: {res}"
+                    with self._lock:
+                        self.placed_real_keys.add(order_key)
+                    msg = f"{now_ist():%H:%M:%S} REJECTED: {t.strike} — {dhan_error(res)}"
             except Exception as e:
-                msg = f"{now_ist():%H:%M:%S} ERROR (will retry): {t.strike} — {e}"
+                msg = f"{now_ist():%H:%M:%S} ERROR (retry): {t.strike} — {e}"
             with self._lock:
                 self.order_events.append(msg)
 
@@ -1435,12 +1451,36 @@ rule_values = dict(
 )
 
 # =============================================================================
-# 6. HEADER + TOKEN REMINDER + TOGGLES
+# 6. HEADER + LIVE 1S CLOCK + TOKEN REMINDER + TOGGLES
 # =============================================================================
 active_mode = "REAL" if st.session_state["real_trade_on"] else ("PAPER" if st.session_state["paper_trade_on"] else "OFF")
 mode_label = {"REAL": "REAL TRADE ON", "PAPER": "PAPER TRADE ON", "OFF": "BOT PAUSED"}[active_mode]
 mode_color = {"REAL": "green", "PAPER": "blue", "OFF": "yellow"}[active_mode]
 mkt_label, mkt_color = market_badge()
+
+
+def is_after_914_today() -> bool:
+    now = now_ist()
+    return scan_date == now.date() and now.weekday() < 5 and now.time() >= AUTO_REFRESH_START
+
+
+def is_live() -> bool:
+    now = now_ist()
+    return scan_date == now.date() and now.weekday() < 5 and MARKET_OPEN <= now.time() <= dtime(15, 31)
+
+
+@st.fragment(run_every=1 if is_after_914_today() else None)
+def render_live_clock():
+    now = now_ist()
+    last_tick = st.session_state.get("last_tick")
+    age_txt = f"{max(0, int((now - last_tick).total_seconds()))}s ago" if last_tick else "—"
+    st.markdown(
+        f"<span class='lq-pill blue'>🕒 IST: {now:%H:%M:%S}</span>"
+        f"<span class='lq-pill'>TICK: {age_txt}</span>",
+        unsafe_allow_html=True,
+    )
+
+
 st.markdown(
     f"""
     <div class="lq-header">
@@ -1455,6 +1495,7 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+render_live_clock()
 
 if tok_info["status"] == "expired":
     st.error(f"⏰ {tok_info['message']}")
@@ -1475,18 +1516,8 @@ if active_mode == "REAL":
 
 
 # =============================================================================
-# 7. DASHBOARD PANEL (Auto-refresh starts after 09:14 IST only)
+# 7. DASHBOARD PANEL (Auto-refresh 1s after 09:14 IST only)
 # =============================================================================
-def is_after_914_today() -> bool:
-    now = now_ist()
-    return scan_date == now.date() and now.weekday() < 5 and now.time() >= AUTO_REFRESH_START
-
-
-def is_live() -> bool:
-    now = now_ist()
-    return scan_date == now.date() and now.weekday() < 5 and MARKET_OPEN <= now.time() <= dtime(15, 31)
-
-
 @st.cache_data(ttl=60, show_spinner=False)
 def fund_limits(client_id, token):
     try:
@@ -1514,7 +1545,7 @@ def drop_feed():
         feed.stop()
 
 
-@st.fragment(run_every=5 if is_after_914_today() else None)
+@st.fragment(run_every=1 if is_after_914_today() else None)
 def render_dashboard():
     funds = fund_limits(dhan_client_id, dhan_access_token) or (0.0, 0.0, 0.0)
     st.markdown(
@@ -1533,7 +1564,7 @@ def render_dashboard():
         st.info("Select today or a past trading day.")
         return
     if scan_date == now.date() and now.time() < MARKET_OPEN:
-        auto_note = "Auto-refresh active (started at 09:14)." if now.time() >= AUTO_REFRESH_START else "Auto-refresh starts after 09:14."
+        auto_note = "Auto-refresh 1s active (started at 09:14)." if now.time() >= AUTO_REFRESH_START else "Auto-refresh starts after 09:14."
         st.info(f"Waiting for the first candle. Strikes are selected at 9:16. Time now: {now:%H:%M:%S} • {auto_note}")
         return
 
@@ -1591,16 +1622,20 @@ def render_dashboard():
         worker.start()
         st.session_state["worker"] = worker
         st.session_state["worker_signature"] = signature
+    elif not worker.is_alive():
+        worker.start()
 
     snap = worker.get_snapshot()
     view = snap["view"] or feed.day_view(timeframe)
     day_trades = snap["trades"] if snap["view"] else scan_day(view, rules)
     live_prices = snap["prices"] or dict(feed.price)
     last_tick = snap["updated_at"] or feed.updated_at
+    st.session_state["last_tick"] = last_tick
 
     with col_sync:
-        auto_tag = "auto-refresh ON (after 09:14)" if is_after_914_today() else "auto-refresh OFF (before 09:14)"
-        status = f"LIVE • last tick {last_tick:%H:%M:%S} • {auto_tag}" if (live and last_tick) else f"PAST / CLOSED DAY • {auto_tag}"
+        auto_tag = "auto-refresh 1s ON (after 09:14)" if is_after_914_today() else "auto-refresh OFF (before 09:14)"
+        age_txt = f" ({max(0, int((now_ist() - last_tick).total_seconds()))}s ago)" if last_tick else ""
+        status = f"LIVE • last tick {last_tick:%H:%M:%S}{age_txt} • {auto_tag}" if (live and last_tick) else f"PAST / CLOSED DAY • {auto_tag}"
         st.caption(f"{status} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles")
 
     if snap["error"]:
