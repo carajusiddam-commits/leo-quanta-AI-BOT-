@@ -32,7 +32,8 @@ st.set_page_config(
 # =============================================================================
 # LOGIN GATE:  open link -> login page -> Dhan credentials -> dashboard
 # =============================================================================
-USERS_DB = Path(__file__).with_name("lq_users.db")
+APP_DIR = Path(__file__).resolve().parent
+USERS_DB = APP_DIR / "lq_users.db"
 COOKIE_NAME = "lq_session"
 KEEP_SECONDS = 7 * 24 * 3600          # "Keep session active" lasts 7 days
 MAX_FAILS, LOCK_SECONDS = 5, 300      # 5 wrong tries -> wait 5 minutes
@@ -40,19 +41,35 @@ IST = timezone(timedelta(hours=5, minutes=30))
 DEFAULT_TRUEIP_PROXY = "http://u1587_7f881963:ywlbWyRzOvlS4Jq8@ipv6-mumbai.trueip.in:11587"
 MAX_TRADES_PER_DAY = 10
 
-LION_EMBLEM_SVG = (
-    '<svg viewBox="0 0 64 64" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">'
-    '<circle cx="32" cy="32" r="29" fill="#F59E0B" stroke="#B45309" stroke-width="2.5"/>'
-    '<circle cx="32" cy="33" r="21" fill="#FBBF24" stroke="#92400E" stroke-width="2"/>'
-    '<path d="M12 24 L17 14 L23 22 Z" fill="#D97706" stroke="#78350F" stroke-width="1.8"/>'
-    '<path d="M52 24 L47 14 L41 22 Z" fill="#D97706" stroke="#78350F" stroke-width="1.8"/>'
-    '<ellipse cx="32" cy="35" rx="14" ry="12" fill="#FDE68A" stroke="#78350F" stroke-width="2"/>'
-    '<circle cx="27" cy="32" r="2.3" fill="#1E293B"/><circle cx="37" cy="32" r="2.3" fill="#1E293B"/>'
-    '<polygon points="32,35 29,39 35,39" fill="#9A3412"/>'
-    '<path d="M27 42 Q32 46 37 42" fill="none" stroke="#78350F" stroke-width="2" stroke-linecap="round"/>'
-    '</svg>'
-)
-LION_DATA_URI = "data:image/svg+xml;utf8," + requests.utils.quote(LION_EMBLEM_SVG)
+
+def _load_lion_logo_uri() -> str:
+    candidates = [
+        APP_DIR / "lion_logo.png",
+        APP_DIR / "assets" / "lion_logo.png",
+        APP_DIR / "Bold Golden Lion Profile Logo.png",
+        APP_DIR / "assets" / "Bold Golden Lion Profile Logo.png",
+    ]
+    for path in candidates:
+        if path.is_file():
+            b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+            return f"data:image/png;base64,{b64}"
+    # Clean golden-lion vector fallback if image file is not yet placed on disk
+    svg = (
+        '<svg viewBox="0 0 64 64" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">'
+        '<circle cx="32" cy="32" r="30" fill="#0F172A" stroke="#F59E0B" stroke-width="2.5"/>'
+        '<path d="M32 8 L37 14 L44 11 L45 18 L53 19 L50 26 L56 32 L50 38 L53 45 L45 46 L44 53 L37 50 L32 56 '
+        'L27 50 L20 53 L19 46 L11 45 L14 38 L8 32 L14 26 L11 19 L19 18 L20 11 L27 14 Z" '
+        'fill="#F59E0B" stroke="#FDE68A" stroke-width="1.2"/>'
+        '<circle cx="32" cy="33" r="14" fill="#FBBF24" stroke="#78350F" stroke-width="1.6"/>'
+        '<circle cx="27.5" cy="30.5" r="2.1" fill="#0F172A"/><circle cx="36.5" cy="30.5" r="2.1" fill="#0F172A"/>'
+        '<polygon points="32,33.5 29.5,37 34.5,37" fill="#92400E"/>'
+        '<path d="M28.5 40 Q32 42.5 35.5 40" fill="none" stroke="#78350F" stroke-width="1.6" stroke-linecap="round"/>'
+        '</svg>'
+    )
+    return "data:image/svg+xml;utf8," + requests.utils.quote(svg)
+
+
+LION_DATA_URI = _load_lion_logo_uri()
 
 AUTH_CSS = """
 <style>
@@ -142,7 +159,7 @@ def now_ist() -> datetime:
 
 def welcome_card(badge: str, title: str, subtitle: str) -> str:
     return (
-        f'<div class="lq-welcome"><div class="row"><span class="brand">LEO QUANTA</span><span class="secure">{badge}</span></div>'
+        f'<div class="lq-welcome"><div class="row"><span class="brand">🦁 LEO QUANTA</span><span class="secure">{badge}</span></div>'
         f'<div class="title">{title}</div><div class="sub">{subtitle}</div></div>'
     )
 
@@ -494,15 +511,15 @@ def login_gate():
 login_gate()
 
 # =============================================================================
-# 0. LEO QUANTA TERMINAL THEME (Mockup-Inspired White Canvas + Navy Sidebar)
+# 0. LEO QUANTA TERMINAL THEME (Soft Muted Cards + High-Contrast Date Input)
 # =============================================================================
 st.markdown(
     """
     <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
-    :root { --bg-primary: #F8FAFC; --card-bg: #FFFFFF; --border-subtle: rgba(148, 163, 184, 0.22); --text-primary: #0F172A; }
+    :root { --bg-primary: #F8FAFC; --card-bg: #FFFFFF; --border-subtle: rgba(148, 163, 184, 0.25); --text-primary: #0F172A; }
     html, body, [class*="css"] { font-family: 'Inter', sans-serif; background-color: var(--bg-primary); color: var(--text-primary); }
-    .stApp { background: linear-gradient(180deg, #F8FAFC 0%, #F1F5F9 100%); }
+    .stApp { background: #F8FAFC; }
     #MainMenu, footer, .stDeployButton, [data-testid="stDeployButton"], [data-testid="stAppDeployButton"], [data-testid="stToolbarActions"], [data-testid="stMainMenu"], [data-testid="stDecoration"] { visibility: hidden !important; display: none !important; }
     header[data-testid="stHeader"] { background: transparent !important; border-bottom: none !important; height: 1.6rem !important; }
     .block-container { padding-top: 0.75rem; padding-bottom: 2rem; max-width: 100%; }
@@ -517,11 +534,11 @@ st.markdown(
         color: #E2E8F0;
     }
     .lq-sb-brand { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 6px 8px 12px 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.16); margin-bottom: 10px; }
-    .lq-sb-lion { width: 58px; height: 58px; border-radius: 999px; box-shadow: 0 6px 18px rgba(245, 158, 11, 0.35); margin-bottom: 6px; }
-    .lq-sb-title { font-size: 1.2rem; font-weight: 800; letter-spacing: 0.06em; color: #FFFFFF; line-height: 1.2; }
+    .lq-sb-lion { width: 64px; height: 64px; border-radius: 999px; object-fit: cover; border: 2px solid #F59E0B; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35); margin-bottom: 6px; }
+    .lq-sb-title { font-size: 1.18rem; font-weight: 800; letter-spacing: 0.05em; color: #FFFFFF; line-height: 1.2; }
     .lq-sb-sub { font-size: 0.64rem; font-weight: 700; letter-spacing: 0.18em; color: #93C5FD; text-transform: uppercase; margin-top: 2px; }
 
-    /* Sidebar Nav Radio styled like active violet/indigo pill */
+    /* Sidebar Nav Radio */
     section[data-testid="stSidebar"] [data-testid="stRadio"] > div { gap: 4px; }
     section[data-testid="stSidebar"] [data-testid="stRadio"] label {
         padding: 8px 12px !important; border-radius: 10px !important; cursor: pointer;
@@ -530,89 +547,103 @@ st.markdown(
     section[data-testid="stSidebar"] [data-testid="stRadio"] label:hover { background: rgba(255, 255, 255, 0.08); }
     section[data-testid="stSidebar"] [data-testid="stRadio"] label[data-checked="true"],
     section[data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) {
-        background: linear-gradient(90deg, #6366F1 0%, #7C3AED 100%) !important;
-        box-shadow: 0 6px 16px rgba(99, 102, 241, 0.35);
+        background: linear-gradient(90deg, #4F46E5 0%, #6D28D9 100%) !important;
     }
     section[data-testid="stSidebar"] [data-testid="stRadio"] label p { color: #F8FAFC !important; font-weight: 600; font-size: 0.9rem; }
 
-    /* Sidebar Scan Setup Card */
+    /* Sidebar Scan Setup Inputs — High Contrast Date Field */
     .lq-sb-setup-hdr { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 0.92rem; color: #FFFFFF; margin: 10px 0 8px 0; }
     section[data-testid="stSidebar"] [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
-    section[data-testid="stSidebar"] [data-testid="stDateInput"] input,
     section[data-testid="stSidebar"] [data-testid="stNumberInput"] input,
     section[data-testid="stSidebar"] [data-testid="stTextInput"] input {
         background-color: #13264E !important; color: #F8FAFC !important; -webkit-text-fill-color: #F8FAFC !important;
-        border: 1px solid rgba(148, 163, 184, 0.28) !important; border-radius: 10px !important;
+        border: 1px solid rgba(148, 163, 184, 0.32) !important; border-radius: 10px !important;
     }
     section[data-testid="stSidebar"] [data-testid="stSelectbox"] span { color: #F8FAFC !important; }
+    section[data-testid="stSidebar"] [data-testid="stDateInput"] > div > div,
+    section[data-testid="stSidebar"] [data-testid="stDateInput"] div[data-baseweb="input"],
+    section[data-testid="stSidebar"] [data-testid="stDateInput"] input {
+        background-color: #FFFFFF !important;
+        color: #0F172A !important;
+        -webkit-text-fill-color: #0F172A !important;
+        font-weight: 700 !important;
+        opacity: 1 !important;
+        border-radius: 10px !important;
+    }
+    section[data-testid="stSidebar"] [data-testid="stDateInput"] span,
+    section[data-testid="stSidebar"] [data-testid="stDateInput"] div[data-baseweb="input"] span {
+        color: #0F172A !important;
+        -webkit-text-fill-color: #0F172A !important;
+        opacity: 1 !important;
+    }
     .st-key-lq_run_scanner button {
         width: 100%; border-radius: 11px !important; min-height: 42px !important;
-        border: none !important; background: linear-gradient(90deg, #6366F1 0%, #8B5CF6 100%) !important;
-        box-shadow: 0 8px 20px rgba(99, 102, 241, 0.35); margin-top: 6px;
+        border: none !important; background: linear-gradient(90deg, #4F46E5 0%, #7C3AED 100%) !important;
+        margin-top: 6px;
     }
     .st-key-lq_run_scanner button p { color: #FFFFFF !important; font-weight: 700 !important; font-size: 0.9rem !important; }
 
     /* Top Header & Pills */
     .lq-header { background: #FFFFFF; border: 1px solid var(--border-subtle); border-radius: 16px; padding: 12px 18px; margin-bottom: 10px;
-        display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05); }
+        display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04); }
     .lq-brand-left { display: flex; align-items: center; gap: 12px; }
-    .lq-hdr-lion { width: 46px; height: 46px; border-radius: 999px; flex-shrink: 0; }
-    .lq-title { font-size: 1.55rem; font-weight: 800; color: #0B1F4B; margin: 0; line-height: 1.15; }
+    .lq-hdr-lion { width: 48px; height: 48px; border-radius: 999px; object-fit: cover; border: 2px solid #F59E0B; flex-shrink: 0; }
+    .lq-title { font-size: 1.5rem; font-weight: 800; color: #0B1F4B; margin: 0; line-height: 1.15; }
     .lq-subtitle { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.14em; color: #1D4ED8; text-transform: uppercase; margin: 2px 0 0 0; }
     .lq-badges-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .lq-pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 13px; border-radius: 999px; font-size: 0.74rem; font-weight: 700;
-        font-family: 'JetBrains Mono', monospace; background: #F1F5F9; border: 1px solid rgba(148, 163, 184, 0.28); color: #1E293B; }
-    .lq-pill.green { border-color: rgba(16, 185, 129, 0.45); color: #065F46; background: #D1FAE5; }
-    .lq-pill.red   { border-color: rgba(239, 68, 68, 0.45); color: #991B1B; background: #FEE2E2; }
-    .lq-pill.blue  { border-color: rgba(59, 130, 246, 0.45); color: #1E40AF; background: #DBEAFE; }
-    .lq-pill.yellow{ border-color: rgba(245, 158, 11, 0.45); color: #92400E; background: #FEF3C7; }
-    .lq-pill.pink  { border-color: rgba(244, 63, 94, 0.35); color: #BE123C; background: #FFE4E6; }
+        font-family: 'JetBrains Mono', monospace; background: #F1F5F9; border: 1px solid #CBD5E1; color: #1E293B; }
+    .lq-pill.green { border-color: #86EFAC; color: #065F46; background: #ECFDF5; }
+    .lq-pill.red   { border-color: #FCA5A5; color: #991B1B; background: #FEF2F2; }
+    .lq-pill.blue  { border-color: #93C5FD; color: #1E40AF; background: #EFF6FF; }
+    .lq-pill.yellow{ border-color: #FCD34D; color: #92400E; background: #FFFBEB; }
+    .lq-pill.pink  { border-color: #FDA4AF; color: #9F1239; background: #FFF1F2; }
     .lq-subbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
 
     /* Mode Toggle Cards */
-    .mode-card { border-radius: 14px; padding: 11px 16px; border: 1px solid #CBD5E1; background: #F1F5F9; margin-bottom: 6px; color: #0F172A; font-size: 0.88rem; }
-    .mode-card.paper-active { border-color: #38BDF8; background: linear-gradient(90deg, #E0F2FE 0%, #BAE6FD 100%); }
-    .mode-card.real-active  { border-color: #34D399; background: linear-gradient(90deg, #D1FAE5 0%, #A7F3D0 100%); }
+    .mode-card { border-radius: 14px; padding: 11px 16px; border: 1px solid #CBD5E1; background: #F8FAFC; margin-bottom: 6px; color: #0F172A; font-size: 0.88rem; }
+    .mode-card.paper-active { border-color: #7DD3FC; background: #F0F9FF; }
+    .mode-card.real-active  { border-color: #6EE7B7; background: #ECFDF5; }
 
-    /* Tinted Top Capital + Live P&L Row (4 cards) */
+    /* Soft Tinted Top Capital + Live P&L Row (4 cards) */
     .cap-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 10px 0 12px 0; }
     @media (max-width: 1150px) { .cap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-    .cap-card { border-radius: 16px; padding: 14px 16px; background: #FFFFFF; box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
-        border: 1px solid var(--border-subtle); display: flex; align-items: center; gap: 13px; }
-    .cap-card.tint-green { background: linear-gradient(135deg, #FFFFFF 55%, #DCFCE7 100%); border-color: rgba(16, 185, 129, 0.3); }
-    .cap-card.tint-amber { background: linear-gradient(135deg, #FFFFFF 55%, #FEF3C7 100%); border-color: rgba(245, 158, 11, 0.3); }
-    .cap-card.tint-blue  { background: linear-gradient(135deg, #FFFFFF 55%, #DBEAFE 100%); border-color: rgba(59, 130, 246, 0.3); }
-    .cap-card.tint-violet{ background: linear-gradient(135deg, #FFFFFF 55%, #EDE9FE 100%); border-color: rgba(139, 92, 246, 0.3); }
-    .cap-icon { width: 44px; height: 44px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 1.25rem; flex-shrink: 0; color: #FFFFFF; }
-    .ic-green { background: linear-gradient(135deg, #10B981, #059669); }
-    .ic-amber { background: linear-gradient(135deg, #F59E0B, #D97706); }
-    .ic-blue  { background: linear-gradient(135deg, #3B82F6, #2563EB); }
-    .ic-violet{ background: linear-gradient(135deg, #8B5CF6, #6D28D9); }
-    .cap-label { font-size: 0.68rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: #475569; }
-    .cap-value { font-size: 1.42rem; font-weight: 800; font-family: 'JetBrains Mono', monospace; margin-top: 2px; line-height: 1.15; }
+    .cap-card { border-radius: 14px; padding: 13px 15px; background: #FFFFFF; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+        border: 1px solid #E2E8F0; display: flex; align-items: center; gap: 12px; }
+    .cap-card.tint-green { background: #F8FCFA; border-color: #BBF7D0; }
+    .cap-card.tint-amber { background: #FFFDF7; border-color: #FDE68A; }
+    .cap-card.tint-blue  { background: #F8FAFF; border-color: #BFDBFE; }
+    .cap-card.tint-violet{ background: #FAF8FF; border-color: #DDD6FE; }
+    .cap-icon { width: 40px; height: 40px; border-radius: 11px; display: flex; align-items: center; justify-content: center; font-size: 1.15rem; flex-shrink: 0; color: #FFFFFF; }
+    .ic-green { background: #059669; }
+    .ic-amber { background: #D97706; }
+    .ic-blue  { background: #2563EB; }
+    .ic-violet{ background: #7C3AED; }
+    .cap-label { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #475569; }
+    .cap-value { font-size: 1.36rem; font-weight: 800; font-family: 'JetBrains Mono', monospace; margin-top: 2px; line-height: 1.15; }
 
-    /* Solid Gradient Trade KPI Row (5 cards) */
+    /* Soft Pastel KPI Row (5 cards — reduced color intensity) */
     .kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
     @media (max-width: 1100px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-    .kpi-tile { border-radius: 16px; padding: 14px 16px; color: #FFFFFF; box-shadow: 0 8px 20px rgba(15, 23, 42, 0.1);
-        display: flex; align-items: center; gap: 12px; }
-    .kt-blue   { background: linear-gradient(135deg, #3B82F6 0%, #4F46E5 100%); }
-    .kt-green  { background: linear-gradient(135deg, #10B981 0%, #047857 100%); }
-    .kt-red    { background: linear-gradient(135deg, #F43F5E 0%, #BE123C 100%); }
-    .kt-orange { background: linear-gradient(135deg, #F59E0B 0%, #EA580C 100%); }
-    .kt-purple { background: linear-gradient(135deg, #8B5CF6 0%, #6D28D9 100%); }
-    .kt-badge  { width: 42px; height: 42px; border-radius: 12px; background: rgba(255, 255, 255, 0.22);
-        display: flex; align-items: center; justify-content: center; font-size: 1.2rem; flex-shrink: 0; }
-    .kt-lbl    { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; opacity: 0.92; }
-    .kt-val    { font-size: 1.45rem; font-weight: 800; font-family: 'JetBrains Mono', monospace; line-height: 1.15; margin-top: 2px; }
+    .kpi-tile { border-radius: 14px; padding: 13px 15px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+        display: flex; align-items: center; gap: 11px; border: 1px solid transparent; }
+    .kt-blue   { background: #EEF2FF; border-color: #C7D2FE; color: #1E3A8A; }
+    .kt-green  { background: #ECFDF5; border-color: #A7F3D0; color: #065F46; }
+    .kt-red    { background: #FEF2F2; border-color: #FECACA; color: #991B1B; }
+    .kt-orange { background: #FFFBEB; border-color: #FDE68A; color: #92400E; }
+    .kt-purple { background: #F5F3FF; border-color: #DDD6FE; color: #5B21B6; }
+    .kt-badge  { width: 38px; height: 38px; border-radius: 10px; background: rgba(15, 23, 42, 0.06);
+        display: flex; align-items: center; justify-content: center; font-size: 1.1rem; flex-shrink: 0; }
+    .kt-lbl    { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.85; }
+    .kt-val    { font-size: 1.35rem; font-weight: 800; font-family: 'JetBrains Mono', monospace; line-height: 1.15; margin-top: 2px; }
 
     .val-green { color: #047857; } .val-red { color: #B91C1C; } .val-blue { color: #1D4ED8; } .val-yellow { color: #B45309; } .val-purple { color: #6D28D9; }
 
     /* Log Container + Royal Blue Table Header */
-    .lq-log-shell { background: #FFFFFF; border: 1px solid var(--border-subtle); border-radius: 18px; padding: 16px 18px;
-        box-shadow: 0 6px 20px rgba(15, 23, 42, 0.05); margin-bottom: 14px; }
+    .lq-log-shell { background: #FFFFFF; border: 1px solid var(--border-subtle); border-radius: 16px; padding: 16px 18px;
+        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04); margin-bottom: 14px; }
     .lq-log-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
-    .lq-log-title { font-size: 1.02rem; font-weight: 800; letter-spacing: 0.03em; color: #0F172A; text-transform: uppercase; }
+    .lq-log-title { font-size: 1.0rem; font-weight: 800; letter-spacing: 0.03em; color: #0F172A; text-transform: uppercase; }
     .lq-log-meta { font-size: 0.74rem; color: #475569; font-family: 'JetBrains Mono', monospace; }
     .lq-section-header { display: flex; align-items: center; gap: 10px; margin: 16px 0 8px 0; padding-bottom: 6px; border-bottom: 1px solid var(--border-subtle); }
     .lq-section-title { font-size: 0.96rem; font-weight: 700; letter-spacing: 0.04em; color: #0F172A; text-transform: uppercase; }
@@ -1536,8 +1567,8 @@ NAV_ITEMS = ["Dashboard", "Account & Token", "Scanner & Proxy", "Trade Log", "Re
 with st.sidebar:
     st.markdown(
         f'<div class="lq-sb-brand">'
-        f'<img class="lq-sb-lion" src="{LION_DATA_URI}" alt="LEO QUANTA"/>'
-        f'<div class="lq-sb-title">LEO QUANTA ⚡</div>'
+        f'<img class="lq-sb-lion" src="{LION_DATA_URI}" alt="🦁 LEO QUANTA"/>'
+        f'<div class="lq-sb-title">🦁 LEO QUANTA ⚡</div>'
         f'<div class="lq-sb-sub">AUTO-TRADING BOT</div>'
         f'</div>',
         unsafe_allow_html=True,
@@ -1687,9 +1718,9 @@ st.markdown(
     f"""
     <div class="lq-header">
         <div class="lq-brand-left">
-            <img class="lq-hdr-lion" src="{LION_DATA_URI}" alt="LEO QUANTA"/>
+            <img class="lq-hdr-lion" src="{LION_DATA_URI}" alt="🦁 LEO QUANTA"/>
             <div>
-                <p class="lq-title">LEO QUANTA ⚡</p>
+                <p class="lq-title">🦁 LEO QUANTA ⚡</p>
                 <p class="lq-subtitle">LIVE DHANHQ / NSE SCANNER</p>
             </div>
         </div>
@@ -1710,7 +1741,6 @@ def render_status_bar():
     now = now_ist()
     last_tick = st.session_state.get("last_tick")
     age_txt = f"{max(0, int((now - last_tick).total_seconds()))}s ago" if last_tick else "1s ago"
-    # Single source of truth: exact same total_pnl used by the TOTAL P&L (LIVE) card
     total_pnl = float(st.session_state.get("single_source_pnl", 0.0))
     pnl_pill_cls = "green" if total_pnl >= 0 else "pink"
     st.markdown(
