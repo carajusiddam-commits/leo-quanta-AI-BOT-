@@ -6,9 +6,11 @@ from datetime import date, datetime, timedelta, timezone
 from datetime import time as dtime
 from html import escape
 from pathlib import Path
+import base64
 import hashlib
 import hmac
 import io
+import json
 import re
 import secrets
 import sqlite3
@@ -34,6 +36,8 @@ USERS_DB = Path(__file__).with_name("lq_users.db")
 COOKIE_NAME = "lq_session"
 KEEP_SECONDS = 7 * 24 * 3600          # "Keep session active" lasts 7 days
 MAX_FAILS, LOCK_SECONDS = 5, 300      # 5 wrong tries -> wait 5 minutes
+IST = timezone(timedelta(hours=5, minutes=30))
+DEFAULT_TRUEIP_PROXY = "http://u1587_7f881963:ywlbWyRzOvlS4Jq8@ipv6-mumbai.trueip.in:11587"
 
 AUTH_CSS = """
 <style>
@@ -124,6 +128,10 @@ FOOTER_HTML = """
 """
 
 
+def now_ist() -> datetime:
+    return datetime.now(IST).replace(tzinfo=None)
+
+
 def welcome_card(badge: str, title: str, subtitle: str) -> str:
     return (
         f'<div class="lq-welcome"><div class="row"><span class="brand">LEO QUANTA</span><span class="secure">{badge}</span></div>'
@@ -149,9 +157,96 @@ def users_db():
         with con:
             con.execute("CREATE TABLE IF NOT EXISTS users (user_id TEXT PRIMARY KEY COLLATE NOCASE, salt BLOB, pw_hash BLOB)")
             con.execute("CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT, expires REAL)")
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS dhan_creds ("
+                "user_id TEXT PRIMARY KEY COLLATE NOCASE, "
+                "client_id TEXT NOT NULL, "
+                "access_token TEXT NOT NULL, "
+                "proxy_url TEXT NOT NULL DEFAULT '', "
+                "updated_at REAL NOT NULL)"
+            )
+            cols = {r[1] for r in con.execute("PRAGMA table_info(dhan_creds)").fetchall()}
+            if "proxy_url" not in cols:
+                con.execute("ALTER TABLE dhan_creds ADD COLUMN proxy_url TEXT NOT NULL DEFAULT ''")
             yield con
     finally:
         con.close()
+
+
+def save_dhan_creds(user_id: str, client_id: str, access_token: str, proxy_url: str = ""):
+    if not user_id or not client_id or not access_token:
+        return
+    clean_proxy = (proxy_url or st.session_state.get("trueip_proxy_url") or DEFAULT_TRUEIP_PROXY).strip()
+    with users_db() as con:
+        con.execute(
+            "INSERT INTO dhan_creds (user_id, client_id, access_token, proxy_url, updated_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET client_id=excluded.client_id, access_token=excluded.access_token, "
+            "proxy_url=excluded.proxy_url, updated_at=excluded.updated_at",
+            (user_id, client_id.strip(), access_token.strip(), clean_proxy, time.time()),
+        )
+
+
+def save_proxy_only(user_id: str, proxy_url: str):
+    if not user_id:
+        return
+    with users_db() as con:
+        con.execute(
+            "UPDATE dhan_creds SET proxy_url = ?, updated_at = ? WHERE user_id = ?",
+            (proxy_url.strip(), time.time(), user_id),
+        )
+
+
+def load_saved_dhan_creds(user_id: str) -> tuple[str, str, str]:
+    if not user_id:
+        return "", "", DEFAULT_TRUEIP_PROXY
+    with users_db() as con:
+        row = con.execute("SELECT client_id, access_token, proxy_url FROM dhan_creds WHERE user_id = ?", (user_id,)).fetchone()
+    if row:
+        saved_proxy = str(row[2] or "").strip() or DEFAULT_TRUEIP_PROXY
+        return str(row[0] or ""), str(row[1] or ""), saved_proxy
+    return "", "", DEFAULT_TRUEIP_PROXY
+
+
+def clear_saved_dhan_creds(user_id: str):
+    if not user_id:
+        return
+    with users_db() as con:
+        con.execute("DELETE FROM dhan_creds WHERE user_id = ?", (user_id,))
+
+
+def get_token_expiry_info(token: str) -> dict:
+    """Decodes JWT 'exp' claim (if present) and returns expiry status & reminder text."""
+    if not token or token.count(".") < 2:
+        return {"status": "unknown", "exp_dt": None, "message": ""}
+    try:
+        payload_b64 = token.split(".")[1]
+        payload_b64 += "=" * (-len(payload_b64) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64.encode()).decode("utf-8"))
+        exp_ts = payload.get("exp")
+        if not exp_ts:
+            return {"status": "unknown", "exp_dt": None, "message": ""}
+        exp_dt = datetime.fromtimestamp(float(exp_ts), IST).replace(tzinfo=None)
+        rem_secs = (exp_dt - now_ist()).total_seconds()
+        if rem_secs <= 0:
+            return {
+                "status": "expired",
+                "exp_dt": exp_dt,
+                "message": f"Dhan Access Token EXPIRED at {exp_dt:%d %b %Y %H:%M:%S} IST! Generate a new token on Dhan Web and update it.",
+            }
+        if rem_secs <= 7200:
+            mins = max(1, int(rem_secs // 60))
+            return {
+                "status": "expiring_soon",
+                "exp_dt": exp_dt,
+                "message": f"Token Expiry Reminder: Your Dhan Access Token expires in ~{mins} mins ({exp_dt:%H:%M:%S} IST).",
+            }
+        return {
+            "status": "valid",
+            "exp_dt": exp_dt,
+            "message": f"Token valid until {exp_dt:%d %b %Y %H:%M:%S} IST",
+        }
+    except Exception:
+        return {"status": "unknown", "exp_dt": None, "message": ""}
 
 
 def hash_password(password: str, salt: bytes) -> bytes:
@@ -218,8 +313,19 @@ def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def hydrate_user_dhan(user_id: str):
+    saved_cid, saved_tok, saved_proxy = load_saved_dhan_creds(user_id)
+    if saved_proxy and not st.session_state.get("trueip_proxy_url"):
+        st.session_state["trueip_proxy_url"] = saved_proxy
+    if "dhan_client_id" not in st.session_state or "dhan_access_token" not in st.session_state:
+        if saved_cid and saved_tok:
+            st.session_state["dhan_client_id"] = saved_cid
+            st.session_state["dhan_access_token"] = saved_tok
+
+
 def start_session(user_id: str, keep: bool):
     st.session_state["lq_user"] = user_id
+    hydrate_user_dhan(user_id)
     if keep:
         token = secrets.token_urlsafe(32)
         with users_db() as con:
@@ -238,6 +344,7 @@ def restore_session():
     if row:
         st.session_state["lq_user"] = row[0]
         st.session_state["lq_token_hash"] = token_hash(token)
+        hydrate_user_dhan(row[0])
 
 
 def sync_cookie():
@@ -252,13 +359,15 @@ def sync_cookie():
     )
 
 
-def disconnect_dhan():
+def disconnect_dhan(forget_saved: bool = False):
     worker = st.session_state.pop("worker", None)
     if worker:
         worker.stop()
     feed = st.session_state.pop("feed", None)
     if feed:
         feed.stop()
+    if forget_saved and st.session_state.get("lq_user"):
+        clear_saved_dhan_creds(st.session_state["lq_user"])
     for key in ("dhan_client_id", "dhan_access_token", "paper_orders", "real_orders", "placed_real_keys"):
         st.session_state.pop(key, None)
     st.session_state["real_trade_on"] = False
@@ -271,7 +380,7 @@ def logout():
         with users_db() as con:
             con.execute("DELETE FROM sessions WHERE token_hash = ?", (saved,))
     st.session_state.pop("lq_user", None)
-    disconnect_dhan()
+    disconnect_dhan(forget_saved=False)
     st.session_state["lq_cookie"] = ("", 0)
 
 
@@ -338,10 +447,12 @@ def render_dhan_page():
     st.html(AUTH_CSS)
     _, middle, _ = st.columns([1, 1.25, 1])
     with middle:
-        st.html(welcome_card("STEP 2 OF 2", "Connect your Dhan account", "Used for this session only. Never saved to disk."))
+        st.html(welcome_card("STEP 2 OF 2", "Connect your Dhan account", "Remembered for your login once saved."))
+        saved_cid, saved_tok, saved_proxy = load_saved_dhan_creds(st.session_state.get("lq_user", ""))
         with st.form("lq_dhan_form"):
-            client_id = st.text_input("Dhan Client ID", type="password", placeholder="Enter your Dhan Client ID", autocomplete="off").strip()
-            access_token = st.text_input("Dhan Access Token", type="password", placeholder="Paste your Access Token", autocomplete="off").strip()
+            client_id = st.text_input("Dhan Client ID", value=saved_cid, type="password", placeholder="Enter your Dhan Client ID", autocomplete="off").strip()
+            access_token = st.text_input("Dhan Access Token", value=saved_tok, type="password", placeholder="Paste your Access Token", autocomplete="off").strip()
+            remember_dhan = st.checkbox("Remember Client ID & Access Token after login", value=True)
             connect = st.form_submit_button("CONNECT DHAN", width="stretch")
         if connect:
             with st.spinner("Checking with Dhan..."):
@@ -351,6 +462,9 @@ def render_dhan_page():
             else:
                 st.session_state["dhan_client_id"] = client_id
                 st.session_state["dhan_access_token"] = access_token
+                st.session_state["trueip_proxy_url"] = saved_proxy
+                if remember_dhan:
+                    save_dhan_creds(st.session_state["lq_user"], client_id, access_token, saved_proxy)
                 st.rerun()
         st.button("Logout", key="lq_logout", on_click=logout)
     st.html(FOOTER_HTML)
@@ -363,7 +477,8 @@ def login_gate():
         render_login_page()
         sync_cookie()
         st.stop()
-    if "dhan_access_token" not in st.session_state:
+    hydrate_user_dhan(st.session_state["lq_user"])
+    if "dhan_access_token" not in st.session_state or "dhan_client_id" not in st.session_state:
         render_dhan_page()
         sync_cookie()
         st.stop()
@@ -689,17 +804,13 @@ def scan_day(strikes: dict, rules: Rules) -> list:
 # =============================================================================
 # 2. DHAN DATA + REAL ORDER EXECUTION VIA TRUEIP IPV6 PROXY
 # =============================================================================
-IST = timezone(timedelta(hours=5, minutes=30))
 SCRIP_URL = "https://images.dhan.co/api-data/api-scrip-master.csv"
 MARKET_OPEN, MARKET_CLOSE = dtime(9, 15), dtime(15, 30)
+AUTO_REFRESH_START = dtime(9, 14)
 INDEXES = {
     "NIFTY": {"id": "13", "exchange": "NSE", "segment": "NSE_FNO", "step": 50},
     "SENSEX": {"id": "51", "exchange": "BSE", "segment": "BSE_FNO", "step": 100},
 }
-
-
-def now_ist() -> datetime:
-    return datetime.now(IST).replace(tzinfo=None)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -737,6 +848,11 @@ def dhan_error(res) -> str:
     return str(remarks or "Dhan gave no reason")
 
 
+def is_token_error_text(msg: str) -> bool:
+    u = (msg or "").upper()
+    return any(k in u for k in ("DH-901", "807", "TOKEN EXPIRED", "INVALID TOKEN", "AUTHENTICATION FAILED"))
+
+
 def parse_candles(data, last: date) -> list:
     if not data or not data.get("timestamp"):
         return []
@@ -746,6 +862,23 @@ def parse_candles(data, last: date) -> list:
         if when.date() <= last and MARKET_OPEN <= when.time() < MARKET_CLOSE:
             out.append(Candle(when, float(o), float(h), float(low), float(c)))
     return sorted(out)
+
+
+def _post_dhan_order(url: str, payload: dict, token: str, proxy_url: str) -> dict:
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "access-token": token,
+    }
+    proxies = {"http": proxy_url, "https": proxy_url}
+    resp = requests.post(url, json=payload, headers=headers, proxies=proxies, timeout=15)
+    try:
+        data = resp.json()
+    except Exception:
+        data = {"status": "error", "http_status": resp.status_code, "remarks": resp.text}
+    if isinstance(data, dict) and resp.status_code >= 400 and "remarks" not in data:
+        data["remarks"] = f"HTTP {resp.status_code}: {resp.text}"
+    return data
 
 
 def place_real_buy(
@@ -759,47 +892,50 @@ def place_real_buy(
     target_price: float,
     proxy_url: str,
     use_super_order: bool = True,
+    correlation_id: str = "",
 ) -> dict:
     """Places a real BUY order on DhanHQ routed through the whitelisted TrueIP proxy."""
     if not proxy_url:
-        raise RuntimeError("Enter your TrueIP Proxy URL in the sidebar to place real orders.")
+        raise RuntimeError("TrueIP Proxy URL is empty.")
 
-    headers = {
-        "Content-Type": "application/json",
-        "access-token": token,
-    }
-    proxies = {"http": proxy_url, "https": proxy_url}
+    cid = correlation_id[:30] if correlation_id else f"LQ{int(time.time() * 1000)}"
 
     if use_super_order:
         url = "https://api.dhan.co/v2/super/orders"
         payload = {
             "dhanClientId": str(client_id),
-            "transactionType": "BUY",
-            "exchangeSegment": segment,
-            "productType": "INTRADAY",
-            "orderType": "LIMIT",
-            "securityId": str(security_id),
-            "quantity": int(qty),
-            "price": round(float(entry_price), 2),
-            "targetPrice": round(float(target_price), 2),
-            "stopLossPrice": round(float(sl_price), 2),
-            "trailingJump": 0.0,
-        }
-    else:
-        url = "https://api.dhan.co/v2/orders"
-        payload = {
-            "dhanClientId": str(client_id),
+            "correlationId": cid,
             "transactionType": "BUY",
             "exchangeSegment": segment,
             "productType": "INTRADAY",
             "orderType": "MARKET",
+            "validity": "DAY",
             "securityId": str(security_id),
             "quantity": int(qty),
             "price": 0.0,
+            "targetPrice": round(float(target_price), 2),
+            "stopLossPrice": round(float(sl_price), 2),
+            "trailingJump": 0.0,
         }
+        res = _post_dhan_order(url, payload, token, proxy_url)
+        if isinstance(res, dict) and (res.get("orderId") or res.get("status") == "success"):
+            return res
 
-    resp = requests.post(url, json=payload, headers=headers, proxies=proxies, timeout=15)
-    return resp.json()
+    # Standard intraday MARKET BUY order via /v2/orders
+    std_url = "https://api.dhan.co/v2/orders"
+    std_payload = {
+        "dhanClientId": str(client_id),
+        "correlationId": cid,
+        "transactionType": "BUY",
+        "exchangeSegment": segment,
+        "productType": "INTRADAY",
+        "orderType": "MARKET",
+        "validity": "DAY",
+        "securityId": str(security_id),
+        "quantity": int(qty),
+        "price": 0.0,
+    }
+    return _post_dhan_order(std_url, std_payload, token, proxy_url)
 
 
 @st.cache_resource
@@ -1037,7 +1173,7 @@ class LiveRefreshWorker:
                 "prices": dict(self.snapshot["prices"]),
                 "updated_at": self.snapshot["updated_at"],
                 "error": self.snapshot["error"],
-                "order_events": list(self.order_events[-20:]),
+                "order_events": list(self.order_events[-30:]),
             }
 
     def _is_market_live(self) -> bool:
@@ -1087,8 +1223,15 @@ class LiveRefreshWorker:
                 continue
             sec_id = self.feed.ids.get(t.strike)
             if not sec_id:
+                with self._lock:
+                    self.order_events.append(f"{now_ist():%H:%M:%S} SKIPPED: {t.strike} — missing security_id")
+                continue
+            if not proxy_url:
+                with self._lock:
+                    self.order_events.append(f"{now_ist():%H:%M:%S} BLOCKED: {t.strike} — TrueIP Proxy URL is empty")
                 continue
             try:
+                corr_id = f"LQ_{t.strike.replace(' ', '')}_{t.entry_time:%H%M}"
                 res = place_real_buy(
                     client_id=self.client_id,
                     token=self.access_token,
@@ -1100,15 +1243,16 @@ class LiveRefreshWorker:
                     target_price=t.target,
                     proxy_url=proxy_url,
                     use_super_order=use_super_order,
+                    correlation_id=corr_id,
                 )
-                self.placed_real_keys.add(order_key)
                 if isinstance(res, dict) and (res.get("orderId") or res.get("status") == "success"):
-                    msg = f"{now_ist():%H:%M:%S} SENT: {t.strike} x {t.qty} @ ₹{t.entry:.2f}"
+                    self.placed_real_keys.add(order_key)
+                    msg = f"{now_ist():%H:%M:%S} SENT: {t.strike} x {t.qty} @ ₹{t.entry:.2f} | ID: {res.get('orderId', 'OK')}"
                 else:
-                    msg = f"{now_ist():%H:%M:%S} REJECTED: {t.strike} — {dhan_error(res)}"
+                    self.placed_real_keys.add(order_key)
+                    msg = f"{now_ist():%H:%M:%S} REJECTED: {t.strike} — {dhan_error(res)} | RAW: {res}"
             except Exception as e:
-                self.placed_real_keys.add(order_key)
-                msg = f"{now_ist():%H:%M:%S} ERROR: {t.strike} — {e}"
+                msg = f"{now_ist():%H:%M:%S} ERROR (will retry): {t.strike} — {e}"
             with self._lock:
                 self.order_events.append(msg)
 
@@ -1128,7 +1272,7 @@ def market_badge() -> tuple[str, str]:
 
 st.session_state.setdefault("paper_trade_on", True)
 st.session_state.setdefault("real_trade_on", False)
-st.session_state.setdefault("trueip_proxy_url", "")
+st.session_state.setdefault("trueip_proxy_url", DEFAULT_TRUEIP_PROXY)
 
 
 def on_paper_toggle():
@@ -1205,10 +1349,25 @@ with st.sidebar:
     st.markdown('<div class="sidebar-brand"><div class="sidebar-brand-title">LEO QUANTA ⚡</div><div class="sidebar-brand-sub">Auto-Trading Bot</div></div>', unsafe_allow_html=True)
     dhan_client_id = st.session_state["dhan_client_id"]
     dhan_access_token = st.session_state["dhan_access_token"]
-    with st.expander("👤 Account", expanded=False):
+    tok_info = get_token_expiry_info(dhan_access_token)
+
+    with st.expander("👤 Account & Dhan Token", expanded=False):
         st.caption(f"User: **{st.session_state['lq_user']}**  •  Dhan: ••••{dhan_client_id[-4:]}")
-        st.button("Change Dhan credentials", on_click=disconnect_dhan, width="stretch")
+        if tok_info["message"]:
+            st.caption(tok_info["message"])
+        new_cid = st.text_input("Update Dhan Client ID", value=dhan_client_id, key="sb_dhan_cid").strip()
+        new_tok = st.text_input("Update Dhan Access Token", value=dhan_access_token, type="password", key="sb_dhan_tok").strip()
+        if st.button("💾 Save & Remember Dhan Creds", width="stretch"):
+            if new_cid and new_tok:
+                st.session_state["dhan_client_id"] = new_cid
+                st.session_state["dhan_access_token"] = new_tok
+                save_dhan_creds(st.session_state["lq_user"], new_cid, new_tok, st.session_state["trueip_proxy_url"])
+                fund_limits.clear()
+                st.success("Dhan Client ID & Access Token saved for your login.")
+                st.rerun()
+        st.button("Forget saved Dhan creds", on_click=lambda: disconnect_dhan(forget_saved=True), width="stretch")
         st.button("Logout", on_click=logout, width="stretch")
+
     with st.expander("⚙️ Scanner & TrueIP Proxy", expanded=True):
         index_choice = st.selectbox("Index", ["NIFTY", "SENSEX"])
         scan_date = st.date_input("Scan Date", value=now_ist().date())
@@ -1232,9 +1391,13 @@ with st.sidebar:
             "TrueIP Proxy URL (IPv6)",
             value=st.session_state["trueip_proxy_url"],
             type="password",
-            placeholder="http://u1587_7f881963:PASSWORD@ipv6-mumbai.trueip.in:11587",
-        )
-        st.session_state["trueip_proxy_url"] = proxy_in.strip()
+            placeholder=DEFAULT_TRUEIP_PROXY,
+        ).strip()
+        if proxy_in and proxy_in != st.session_state["trueip_proxy_url"]:
+            st.session_state["trueip_proxy_url"] = proxy_in
+            save_proxy_only(st.session_state["lq_user"], proxy_in)
+        elif not st.session_state["trueip_proxy_url"]:
+            st.session_state["trueip_proxy_url"] = DEFAULT_TRUEIP_PROXY
         use_super_order = st.checkbox("Use Super Order (Entry + SL + Target)", value=True)
     with st.expander("📐 LEO Quanta Rules", expanded=True):
         big_915_min_range_pct = st.number_input("Big 9:15 Candle Threshold (%)", min_value=0.5, value=5.0, step=0.5)
@@ -1272,7 +1435,7 @@ rule_values = dict(
 )
 
 # =============================================================================
-# 6. HEADER + TOGGLES
+# 6. HEADER + TOKEN REMINDER + TOGGLES
 # =============================================================================
 active_mode = "REAL" if st.session_state["real_trade_on"] else ("PAPER" if st.session_state["paper_trade_on"] else "OFF")
 mode_label = {"REAL": "REAL TRADE ON", "PAPER": "PAPER TRADE ON", "OFF": "BOT PAUSED"}[active_mode]
@@ -1292,6 +1455,12 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+if tok_info["status"] == "expired":
+    st.error(f"⏰ {tok_info['message']}")
+elif tok_info["status"] == "expiring_soon":
+    st.warning(f"⏳ {tok_info['message']}")
+
 m_left, m_right = st.columns(2)
 with m_left:
     p_cls = "mode-card paper-active" if st.session_state["paper_trade_on"] else "mode-card"
@@ -1306,11 +1475,16 @@ if active_mode == "REAL":
 
 
 # =============================================================================
-# 7. DASHBOARD PANEL (Silent background refresh, zero page flashing)
+# 7. DASHBOARD PANEL (Auto-refresh starts after 09:14 IST only)
 # =============================================================================
+def is_after_914_today() -> bool:
+    now = now_ist()
+    return scan_date == now.date() and now.weekday() < 5 and now.time() >= AUTO_REFRESH_START
+
+
 def is_live() -> bool:
     now = now_ist()
-    return scan_date == now.date() and now.weekday() < 5 and "09:15" <= now.strftime("%H:%M") <= "15:31"
+    return scan_date == now.date() and now.weekday() < 5 and MARKET_OPEN <= now.time() <= dtime(15, 31)
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -1340,6 +1514,7 @@ def drop_feed():
         feed.stop()
 
 
+@st.fragment(run_every=5 if is_after_914_today() else None)
 def render_dashboard():
     funds = fund_limits(dhan_client_id, dhan_access_token) or (0.0, 0.0, 0.0)
     st.markdown(
@@ -1357,8 +1532,9 @@ def render_dashboard():
     if scan_date > now.date():
         st.info("Select today or a past trading day.")
         return
-    if scan_date == now.date() and now.strftime("%H:%M") < "09:16":
-        st.info(f"Waiting for the first candle. Strikes are selected at 9:16. Time now: {now:%H:%M:%S}")
+    if scan_date == now.date() and now.time() < MARKET_OPEN:
+        auto_note = "Auto-refresh active (started at 09:14)." if now.time() >= AUTO_REFRESH_START else "Auto-refresh starts after 09:14."
+        st.info(f"Waiting for the first candle. Strikes are selected at 9:16. Time now: {now:%H:%M:%S} • {auto_note}")
         return
 
     signature = (dhan_client_id, dhan_access_token, index_choice, scan_date, each_side, expiry_choice)
@@ -1381,8 +1557,12 @@ def render_dashboard():
                 feed = DayFeed(DhanData(dhan_client_id, dhan_access_token), index_choice, scan_date, each_side, expiry_choice)
                 feed.load(load_contracts(index_choice))
         except Exception as e:
-            st.session_state["scan_failed"] = (signature, time.time(), str(e))
-            st.error(str(e))
+            err_str = str(e)
+            if is_token_error_text(err_str):
+                st.error(f"⏰ Dhan Token Expired / Invalid: {err_str}. Generate a new token on Dhan Web and update it in the sidebar.")
+            else:
+                st.error(err_str)
+            st.session_state["scan_failed"] = (signature, time.time(), err_str)
             return
         st.session_state["feed"], st.session_state["feed_signature"] = feed, signature
 
@@ -1419,11 +1599,15 @@ def render_dashboard():
     last_tick = snap["updated_at"] or feed.updated_at
 
     with col_sync:
-        status = f"BACKGROUND LIVE (1s silent) • last tick {last_tick:%H:%M:%S}" if (live and last_tick) else "PAST / CLOSED DAY"
+        auto_tag = "auto-refresh ON (after 09:14)" if is_after_914_today() else "auto-refresh OFF (before 09:14)"
+        status = f"LIVE • last tick {last_tick:%H:%M:%S} • {auto_tag}" if (live and last_tick) else f"PAST / CLOSED DAY • {auto_tag}"
         st.caption(f"{status} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles")
 
     if snap["error"]:
-        st.warning(f"Backend refresh note: {snap['error']}")
+        if is_token_error_text(snap["error"]):
+            st.error(f"⏰ Dhan Token Expired / Invalid: {snap['error']}")
+        else:
+            st.warning(f"Backend refresh note: {snap['error']}")
     if feed.failed:
         st.warning("Some strikes did not load. Press Reload full day. " + "; ".join(feed.failed[:3]))
 
