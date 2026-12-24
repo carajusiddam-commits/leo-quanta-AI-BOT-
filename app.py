@@ -482,7 +482,7 @@ def login_gate():
 login_gate()
 
 # =============================================================================
-# 0. LEO QUANTA TERMINAL THEME (Soft Muted Cards + High-Contrast Date Input)
+# 0. LEO QUANTA TERMINAL THEME (Image-1 Sidebar + Soft Muted Terminal Cards)
 # =============================================================================
 st.markdown(
     """
@@ -495,39 +495,64 @@ st.markdown(
     header[data-testid="stHeader"] { background: transparent !important; border-bottom: none !important; height: 1.6rem !important; }
     .block-container { padding-top: 0.75rem; padding-bottom: 2rem; max-width: 100%; }
 
-    /* Dark Indigo / Navy Sidebar */
+    /* Image-1 Deep Navy Sidebar */
     section[data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #06132E 0%, #0A1E47 55%, #071636 100%) !important;
-        border-right: 1px solid rgba(99, 102, 241, 0.25);
-        color: #E2E8F0;
+        background: linear-gradient(180deg, #041536 0%, #051D4A 52%, #03112B 100%) !important;
+        border-right: 1px solid rgba(56, 189, 248, 0.18);
+        color: #F8FAFC;
     }
     section[data-testid="stSidebar"] label, section[data-testid="stSidebar"] p, section[data-testid="stSidebar"] span {
-        color: #E2E8F0;
+        color: #F8FAFC;
     }
-    .lq-sb-brand { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 10px 8px 12px 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.16); margin-bottom: 10px; }
-    .lq-sb-title { font-size: 1.2rem; font-weight: 800; letter-spacing: 0.05em; color: #FFFFFF; line-height: 1.2; }
-    .lq-sb-sub { font-size: 0.64rem; font-weight: 700; letter-spacing: 0.18em; color: #93C5FD; text-transform: uppercase; margin-top: 3px; }
+    .lq-sb-brand {
+        display: flex; align-items: center; gap: 12px;
+        padding: 10px 10px 14px 10px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+        margin-bottom: 12px;
+    }
+    .lq-sb-title {
+        font-size: 1.32rem; font-weight: 800; font-style: italic;
+        letter-spacing: 0.03em; color: #FFFFFF; line-height: 1.05;
+    }
+    .lq-sb-sub {
+        font-size: 0.66rem; font-weight: 700; letter-spacing: 0.16em;
+        color: #93C5FD; text-transform: uppercase; margin-top: 4px;
+    }
 
-    /* Sidebar Nav Radio */
-    section[data-testid="stSidebar"] [data-testid="stRadio"] > div { gap: 4px; }
-    section[data-testid="stSidebar"] [data-testid="stRadio"] label {
-        padding: 8px 12px !important; border-radius: 10px !important; cursor: pointer;
-        transition: background 0.15s ease; margin: 0 !important;
+    /* Hide radio circle on sidebar nav to match Image-1 clean menu rows */
+    .st-key-lq_nav_radio [data-testid="stRadio"] > div { gap: 6px; }
+    .st-key-lq_nav_radio [data-testid="stRadio"] label > div:first-child {
+        display: none !important;
     }
-    section[data-testid="stSidebar"] [data-testid="stRadio"] label:hover { background: rgba(255, 255, 255, 0.08); }
-    section[data-testid="stSidebar"] [data-testid="stRadio"] label[data-checked="true"],
-    section[data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) {
-        background: linear-gradient(90deg, #4F46E5 0%, #6D28D9 100%) !important;
+    .st-key-lq_nav_radio [data-testid="stRadio"] label {
+        padding: 11px 16px !important;
+        border-radius: 14px !important;
+        cursor: pointer;
+        transition: all 0.16s ease;
+        margin: 0 !important;
+        background: transparent;
     }
-    section[data-testid="stSidebar"] [data-testid="stRadio"] label p { color: #F8FAFC !important; font-weight: 600; font-size: 0.9rem; }
+    .st-key-lq_nav_radio [data-testid="stRadio"] label:hover {
+        background: rgba(255, 255, 255, 0.08);
+    }
+    .st-key-lq_nav_radio [data-testid="stRadio"] label[data-checked="true"],
+    .st-key-lq_nav_radio [data-testid="stRadio"] label:has(input:checked) {
+        background: linear-gradient(90deg, #0D6EFD 0%, #1D7BFF 100%) !important;
+        box-shadow: 0 8px 20px rgba(13, 110, 253, 0.35);
+    }
+    .st-key-lq_nav_radio [data-testid="stRadio"] label p {
+        color: #FFFFFF !important;
+        font-weight: 700;
+        font-size: 0.98rem;
+    }
 
     /* Sidebar Scan Setup Inputs — High Contrast Date Field */
-    .lq-sb-setup-hdr { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 0.92rem; color: #FFFFFF; margin: 10px 0 8px 0; }
+    .lq-sb-setup-hdr { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 0.92rem; color: #FFFFFF; margin: 12px 0 8px 0; }
     section[data-testid="stSidebar"] [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
     section[data-testid="stSidebar"] [data-testid="stNumberInput"] input,
     section[data-testid="stSidebar"] [data-testid="stTextInput"] input {
-        background-color: #13264E !important; color: #F8FAFC !important; -webkit-text-fill-color: #F8FAFC !important;
-        border: 1px solid rgba(148, 163, 184, 0.32) !important; border-radius: 10px !important;
+        background-color: #0D2452 !important; color: #F8FAFC !important; -webkit-text-fill-color: #F8FAFC !important;
+        border: 1px solid rgba(148, 163, 184, 0.30) !important; border-radius: 10px !important;
     }
     section[data-testid="stSidebar"] [data-testid="stSelectbox"] span { color: #F8FAFC !important; }
     section[data-testid="stSidebar"] [data-testid="stDateInput"] > div > div,
@@ -547,11 +572,27 @@ st.markdown(
         opacity: 1 !important;
     }
     .st-key-lq_run_scanner button {
-        width: 100%; border-radius: 11px !important; min-height: 42px !important;
-        border: none !important; background: linear-gradient(90deg, #4F46E5 0%, #7C3AED 100%) !important;
+        width: 100%; border-radius: 12px !important; min-height: 42px !important;
+        border: none !important; background: linear-gradient(90deg, #0D6EFD 0%, #2563EB 100%) !important;
         margin-top: 6px;
     }
     .st-key-lq_run_scanner button p { color: #FFFFFF !important; font-weight: 700 !important; font-size: 0.9rem !important; }
+
+    .lq-sb-wave {
+        margin-top: 14px;
+        border-radius: 14px;
+        overflow: hidden;
+        background: radial-gradient(circle at 50% 80%, rgba(14, 165, 233, 0.35), rgba(3, 17, 43, 0.95));
+        border: 1px solid rgba(56, 189, 248, 0.18);
+    }
+    .lq-sb-ver {
+        text-align: center;
+        font-size: 0.78rem;
+        font-weight: 600;
+        color: #CBD5E1;
+        padding: 8px 6px 2px 6px;
+        letter-spacing: 0.02em;
+    }
 
     /* Top Header & Pills */
     .lq-header { background: #FFFFFF; border: 1px solid var(--border-subtle); border-radius: 16px; padding: 12px 18px; margin-bottom: 10px;
@@ -1045,7 +1086,6 @@ def request_clock(client_id: str) -> dict:
 
 
 class DhanData:
-    # DhanHQ Data API allows up to 5 req/sec (~0.20s spacing) and Quote API 1 req/sec
     GAP = {"data": 0.20, "quote": 1.0}
 
     def __init__(self, client_id: str, access_token: str):
@@ -1512,7 +1552,7 @@ def render_trade_log_html(df: pd.DataFrame):
 
 
 # =============================================================================
-# 5. SIDEBAR NAVIGATION + SCAN SETUP + RULES
+# 5. SIDEBAR NAVIGATION (IMAGE-1 STYLE) + SCAN SETUP + RULES
 # =============================================================================
 @st.cache_data(ttl=15, show_spinner=False)
 def fund_limits(client_id, token):
@@ -1549,29 +1589,40 @@ def on_scan_param_change():
 
 
 NAV_ITEMS = ["Dashboard", "Account & Token", "Scanner & Proxy", "Trade Log", "Reports", "Settings"]
+NAV_LABELS = {
+    "Dashboard": "🏠   Dashboard",
+    "Account & Token": "🔑   Account & Token",
+    "Scanner & Proxy": "◎   Scanner & Proxy",
+    "Trade Log": "☰   Trade Log",
+    "Reports": "📊   Reports",
+    "Settings": "⚙   Settings",
+}
 
 with st.sidebar:
     st.markdown(
-        '<div class="lq-sb-brand">'
-        '<div class="lq-sb-title">LEO QUANTA ⚡</div>'
-        '<div class="lq-sb-sub">AUTO-TRADING BOT</div>'
-        '</div>',
+        """
+        <div class="lq-sb-brand">
+          <svg width="32" height="32" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M5 25L13.5 7H18.5L10 25H5Z" fill="#0EA5E9"/>
+            <path d="M14.5 25L23 7H28L19.5 25H14.5Z" fill="#2563EB"/>
+          </svg>
+          <div>
+            <div class="lq-sb-title">LEO QUANTA</div>
+            <div class="lq-sb-sub">AUTO-TRADING BOT</div>
+          </div>
+        </div>
+        """,
         unsafe_allow_html=True,
     )
-    nav_choice = st.radio(
-        "Navigation",
-        NAV_ITEMS,
-        key="lq_nav",
-        label_visibility="collapsed",
-        format_func=lambda n: {
-            "Dashboard": "🏠  Dashboard",
-            "Account & Token": "👤  Account & Token",
-            "Scanner & Proxy": "🎯  Scanner & Proxy",
-            "Trade Log": "📄  Trade Log",
-            "Reports": "📊  Reports",
-            "Settings": "⚙️  Settings",
-        }[n],
-    )
+
+    with st.container(key="lq_nav_radio"):
+        nav_choice = st.radio(
+            "Navigation",
+            NAV_ITEMS,
+            key="lq_nav",
+            label_visibility="collapsed",
+            format_func=lambda n: NAV_LABELS[n],
+        )
 
     dhan_client_id = st.session_state["dhan_client_id"]
     dhan_access_token = st.session_state["dhan_access_token"]
@@ -1651,6 +1702,19 @@ with st.sidebar:
                 st.rerun()
         st.button("Forget saved Dhan creds", on_click=lambda: disconnect_dhan(forget_saved=True), width="stretch")
         st.button("Logout", on_click=logout, width="stretch")
+
+    st.markdown(
+        """
+        <div class="lq-sb-wave">
+          <svg viewBox="0 0 280 56" width="100%" height="56" xmlns="http://www.w3.org/2000/svg">
+            <path d="M0,34 C70,10 145,54 280,22 L280,56 L0,56 Z" fill="#0284C7" fill-opacity="0.55"/>
+            <path d="M0,42 C85,22 175,58 280,30 L280,56 L0,56 Z" fill="#38BDF8" fill-opacity="0.65"/>
+          </svg>
+        </div>
+        <div class="lq-sb-ver">v2.6.0 &nbsp;|&nbsp; Trading Terminal</div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 rule_values = dict(
     risk_per_trade=risk_per_trade,
