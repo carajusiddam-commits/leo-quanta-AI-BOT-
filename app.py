@@ -24,7 +24,7 @@ from dhanhq import DhanContext, dhanhq
 
 st.set_page_config(
     page_title="LEO QUANTA — Live DhanHQ Auto-Trading Bot",
-    page_icon="⚡",
+    page_icon="🦁",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -38,6 +38,21 @@ KEEP_SECONDS = 7 * 24 * 3600          # "Keep session active" lasts 7 days
 MAX_FAILS, LOCK_SECONDS = 5, 300      # 5 wrong tries -> wait 5 minutes
 IST = timezone(timedelta(hours=5, minutes=30))
 DEFAULT_TRUEIP_PROXY = "http://u1587_7f881963:ywlbWyRzOvlS4Jq8@ipv6-mumbai.trueip.in:11587"
+MAX_TRADES_PER_DAY = 10
+
+LION_EMBLEM_SVG = (
+    '<svg viewBox="0 0 64 64" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">'
+    '<circle cx="32" cy="32" r="29" fill="#F59E0B" stroke="#B45309" stroke-width="2.5"/>'
+    '<circle cx="32" cy="33" r="21" fill="#FBBF24" stroke="#92400E" stroke-width="2"/>'
+    '<path d="M12 24 L17 14 L23 22 Z" fill="#D97706" stroke="#78350F" stroke-width="1.8"/>'
+    '<path d="M52 24 L47 14 L41 22 Z" fill="#D97706" stroke="#78350F" stroke-width="1.8"/>'
+    '<ellipse cx="32" cy="35" rx="14" ry="12" fill="#FDE68A" stroke="#78350F" stroke-width="2"/>'
+    '<circle cx="27" cy="32" r="2.3" fill="#1E293B"/><circle cx="37" cy="32" r="2.3" fill="#1E293B"/>'
+    '<polygon points="32,35 29,39 35,39" fill="#9A3412"/>'
+    '<path d="M27 42 Q32 46 37 42" fill="none" stroke="#78350F" stroke-width="2" stroke-linecap="round"/>'
+    '</svg>'
+)
+LION_DATA_URI = "data:image/svg+xml;utf8," + requests.utils.quote(LION_EMBLEM_SVG)
 
 AUTH_CSS = """
 <style>
@@ -45,8 +60,6 @@ AUTH_CSS = """
 header[data-testid="stHeader"] { background: transparent !important; }
 .stApp { background: linear-gradient(135deg, #F8FAFC 0%, #EEF2F8 100%) !important; }
 [data-testid="stMainBlockContainer"] { max-width: 1448px; padding: 3.5rem 24px 1.5rem 24px; }
-
-/* left hero panel */
 .lq-hero { background: linear-gradient(160deg, #08183A 0%, #0D2557 55%, #123C82 100%); border: 1px solid #56617A;
     border-radius: 24px; padding: 40px 40px; min-height: 645px; box-shadow: 0 18px 45px rgba(15, 23, 42, 0.18); color: #FFFFFF; }
 .lq-hero .badge { display: inline-block; padding: 8px 22px; border-radius: 999px; border: 1px solid rgba(229, 193, 88, 0.45);
@@ -62,16 +75,12 @@ header[data-testid="stHeader"] { background: transparent !important; }
 .lq-hero .principle { padding: 18px; border-radius: 16px; border: 1px solid rgba(229, 193, 88, 0.26); background: rgba(255, 255, 255, 0.05); }
 .lq-hero .principle small { display: block; color: #E5C158; font-size: 13px; font-weight: 700; letter-spacing: 0.08em; margin-bottom: 8px; }
 .lq-hero .principle b { font-size: 18px; color: #FFFFFF; }
-
-/* right side cards */
 .lq-welcome { background: #FFFFFF; border-radius: 24px; padding: 38px 35px 46px 35px; box-shadow: 0 12px 34px rgba(15, 23, 42, 0.08); }
 .lq-welcome .row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
 .lq-welcome .brand { font-size: 19px; font-weight: 800; letter-spacing: 0.04em; color: #0B1F4B; }
 .lq-welcome .secure { font-size: 13px; font-weight: 700; color: #1D4ED8; background: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 999px; padding: 5px 13px; }
 .lq-welcome .title { font-size: 30px; font-weight: 800; color: #0B1F4B; line-height: 1.3; }
 .lq-welcome .sub { font-size: 16px; color: #64748B; margin-top: 8px; }
-
-/* widgets: fixed light colours, also when the device uses dark mode */
 [data-testid="stTabs"] [role="tablist"] { gap: 26px; }
 [data-testid="stTabs"] [role="tablist"]::after { background: #E2E8F0 !important; }
 [data-testid="stTabs"] [role="tab"] p { color: #1E293B; font-size: 16px; }
@@ -94,7 +103,6 @@ header[data-testid="stHeader"] { background: transparent !important; }
 .lq-msg { border-radius: 10px; padding: 11px 14px; font-size: 14px; margin-top: 6px; }
 .lq-msg.error { background: #FEF2F2; border: 1px solid #FECACA; color: #991B1B; }
 .lq-msg.ok { background: #ECFDF5; border: 1px solid #A7F3D0; color: #065F46; }
-
 .lq-footer { border-top: 1px solid #E2E8F0; margin-top: 30px; padding-top: 22px; text-align: center; }
 .lq-footer b { display: block; font-size: 14px; letter-spacing: 0.1em; color: #0B1F4B; margin-bottom: 9px; }
 .lq-footer span { font-size: 15px; color: #475569; }
@@ -215,7 +223,6 @@ def clear_saved_dhan_creds(user_id: str):
 
 
 def get_token_expiry_info(token: str) -> dict:
-    """Decodes JWT 'exp' claim (if present) and returns expiry status & reminder text."""
     if not token or token.count(".") < 2:
         return {"status": "unknown", "exp_dt": None, "message": ""}
     try:
@@ -487,61 +494,144 @@ def login_gate():
 login_gate()
 
 # =============================================================================
-# 0. WHITE DAY THEME (NO FLASHING)
+# 0. LEO QUANTA TERMINAL THEME (Mockup-Inspired White Canvas + Navy Sidebar)
 # =============================================================================
 st.markdown(
     """
     <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
-    :root { --bg-primary: #FFFFFF; --border-subtle: rgba(148, 163, 184, 0.14); --text-primary: #0F172A; }
+    :root { --bg-primary: #F8FAFC; --card-bg: #FFFFFF; --border-subtle: rgba(148, 163, 184, 0.22); --text-primary: #0F172A; }
     html, body, [class*="css"] { font-family: 'Inter', sans-serif; background-color: var(--bg-primary); color: var(--text-primary); }
-    .stApp { background: #FFFFFF; }
+    .stApp { background: linear-gradient(180deg, #F8FAFC 0%, #F1F5F9 100%); }
     #MainMenu, footer, .stDeployButton, [data-testid="stDeployButton"], [data-testid="stAppDeployButton"], [data-testid="stToolbarActions"], [data-testid="stMainMenu"], [data-testid="stDecoration"] { visibility: hidden !important; display: none !important; }
-    header[data-testid="stHeader"] { background: transparent !important; border-bottom: none !important; height: 1.8rem !important; }
-    .block-container { padding-top: 0.9rem; padding-bottom: 2rem; max-width: 100%; }
-    section[data-testid="stSidebar"] { background: #F8FAFC; border-right: 1px solid var(--border-subtle); }
-    .sidebar-brand { padding: 12px 14px; border-radius: 12px; text-align: center; margin-bottom: 14px; background: #FFFFFF; border: 1px solid rgba(56, 189, 248, 0.25); }
-    .sidebar-brand-title { font-size: 1.15rem; font-weight: 800; letter-spacing: 0.08em; color: #0B1F4B; }
-    .sidebar-brand-sub { font-size: 0.68rem; color: #0369A1; letter-spacing: 0.14em; text-transform: uppercase; font-weight: 600; }
-    .lq-header { background: #F8FAFC; border: 1px solid rgba(56, 189, 248, 0.22); border-radius: 14px; padding: 14px 20px; margin-bottom: 12px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
-    .lq-title { font-size: 1.6rem; font-weight: 800; color: #0B1F4B; margin: 0; }
-    .lq-subtitle { font-size: 0.7rem; font-weight: 600; letter-spacing: 0.16em; color: #0369A1; text-transform: uppercase; margin: 0; }
-    .lq-pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px; font-size: 0.72rem; font-weight: 600; font-family: 'JetBrains Mono', monospace; background: #FFFFFF; border: 1px solid rgba(148, 163, 184, 0.2); color: #1E293B; margin-left: 6px; }
-    .lq-pill.green { border-color: rgba(16, 185, 129, 0.45); color: #047857; background: rgba(16, 185, 129, 0.1); }
-    .lq-pill.red   { border-color: rgba(239, 68, 68, 0.45); color: #B91C1C; background: rgba(239, 68, 68, 0.1); }
-    .lq-pill.blue  { border-color: rgba(56, 189, 248, 0.45); color: #0369A1; background: rgba(56, 189, 248, 0.1); }
-    .lq-pill.yellow{ border-color: rgba(245, 158, 11, 0.45); color: #B45309; background: rgba(245, 158, 11, 0.1); }
-    .mode-card { border-radius: 12px; padding: 12px 16px; border: 1px solid var(--border-subtle); background: #F8FAFC; margin-bottom: 6px; }
-    .mode-card.paper-active { border-color: rgba(56, 189, 248, 0.75); background: rgba(2, 132, 199, 0.18); }
-    .mode-card.real-active  { border-color: rgba(16, 185, 129, 0.75); background: rgba(5, 150, 105, 0.2); }
-    .cap-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 10px 0 14px 0; }
-    .cap-card { border-radius: 12px; padding: 11px 15px; background: #FFFFFF; box-shadow: 0 2px 8px rgba(15,23,42,0.07); border: 1px solid rgba(56, 189, 248, 0.22); }
-    .cap-label { font-size: 0.66rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #64748B; }
-    .cap-value { font-size: 1.35rem; font-weight: 800; font-family: 'JetBrains Mono', monospace; color: #047857; margin-top: 3px; }
-    .kpi-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
-    @media (max-width: 1100px) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-    .kpi-card { border-radius: 12px; padding: 12px 14px; border: 1px solid var(--border-subtle); background: #FFFFFF; box-shadow: 0 2px 8px rgba(15,23,42,0.07); }
-    .kpi-label { font-size: 0.66rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #64748B; margin-bottom: 5px; }
-    .kpi-value { font-size: 1.35rem; font-weight: 800; font-family: 'JetBrains Mono', monospace; }
-    .val-green { color: #047857; } .val-red { color: #B91C1C; } .val-blue { color: #0369A1; } .val-yellow { color: #B45309; } .val-purple { color: #7E22CE; }
+    header[data-testid="stHeader"] { background: transparent !important; border-bottom: none !important; height: 1.6rem !important; }
+    .block-container { padding-top: 0.75rem; padding-bottom: 2rem; max-width: 100%; }
+
+    /* Dark Indigo / Navy Sidebar */
+    section[data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #06132E 0%, #0A1E47 55%, #071636 100%) !important;
+        border-right: 1px solid rgba(99, 102, 241, 0.25);
+        color: #E2E8F0;
+    }
+    section[data-testid="stSidebar"] label, section[data-testid="stSidebar"] p, section[data-testid="stSidebar"] span {
+        color: #E2E8F0;
+    }
+    .lq-sb-brand { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 6px 8px 12px 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.16); margin-bottom: 10px; }
+    .lq-sb-lion { width: 58px; height: 58px; border-radius: 999px; box-shadow: 0 6px 18px rgba(245, 158, 11, 0.35); margin-bottom: 6px; }
+    .lq-sb-title { font-size: 1.2rem; font-weight: 800; letter-spacing: 0.06em; color: #FFFFFF; line-height: 1.2; }
+    .lq-sb-sub { font-size: 0.64rem; font-weight: 700; letter-spacing: 0.18em; color: #93C5FD; text-transform: uppercase; margin-top: 2px; }
+
+    /* Sidebar Nav Radio styled like active violet/indigo pill */
+    section[data-testid="stSidebar"] [data-testid="stRadio"] > div { gap: 4px; }
+    section[data-testid="stSidebar"] [data-testid="stRadio"] label {
+        padding: 8px 12px !important; border-radius: 10px !important; cursor: pointer;
+        transition: background 0.15s ease; margin: 0 !important;
+    }
+    section[data-testid="stSidebar"] [data-testid="stRadio"] label:hover { background: rgba(255, 255, 255, 0.08); }
+    section[data-testid="stSidebar"] [data-testid="stRadio"] label[data-checked="true"],
+    section[data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) {
+        background: linear-gradient(90deg, #6366F1 0%, #7C3AED 100%) !important;
+        box-shadow: 0 6px 16px rgba(99, 102, 241, 0.35);
+    }
+    section[data-testid="stSidebar"] [data-testid="stRadio"] label p { color: #F8FAFC !important; font-weight: 600; font-size: 0.9rem; }
+
+    /* Sidebar Scan Setup Card */
+    .lq-sb-setup-hdr { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 0.92rem; color: #FFFFFF; margin: 10px 0 8px 0; }
+    section[data-testid="stSidebar"] [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+    section[data-testid="stSidebar"] [data-testid="stDateInput"] input,
+    section[data-testid="stSidebar"] [data-testid="stNumberInput"] input,
+    section[data-testid="stSidebar"] [data-testid="stTextInput"] input {
+        background-color: #13264E !important; color: #F8FAFC !important; -webkit-text-fill-color: #F8FAFC !important;
+        border: 1px solid rgba(148, 163, 184, 0.28) !important; border-radius: 10px !important;
+    }
+    section[data-testid="stSidebar"] [data-testid="stSelectbox"] span { color: #F8FAFC !important; }
+    .st-key-lq_run_scanner button {
+        width: 100%; border-radius: 11px !important; min-height: 42px !important;
+        border: none !important; background: linear-gradient(90deg, #6366F1 0%, #8B5CF6 100%) !important;
+        box-shadow: 0 8px 20px rgba(99, 102, 241, 0.35); margin-top: 6px;
+    }
+    .st-key-lq_run_scanner button p { color: #FFFFFF !important; font-weight: 700 !important; font-size: 0.9rem !important; }
+
+    /* Top Header & Pills */
+    .lq-header { background: #FFFFFF; border: 1px solid var(--border-subtle); border-radius: 16px; padding: 12px 18px; margin-bottom: 10px;
+        display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05); }
+    .lq-brand-left { display: flex; align-items: center; gap: 12px; }
+    .lq-hdr-lion { width: 46px; height: 46px; border-radius: 999px; flex-shrink: 0; }
+    .lq-title { font-size: 1.55rem; font-weight: 800; color: #0B1F4B; margin: 0; line-height: 1.15; }
+    .lq-subtitle { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.14em; color: #1D4ED8; text-transform: uppercase; margin: 2px 0 0 0; }
+    .lq-badges-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .lq-pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 13px; border-radius: 999px; font-size: 0.74rem; font-weight: 700;
+        font-family: 'JetBrains Mono', monospace; background: #F1F5F9; border: 1px solid rgba(148, 163, 184, 0.28); color: #1E293B; }
+    .lq-pill.green { border-color: rgba(16, 185, 129, 0.45); color: #065F46; background: #D1FAE5; }
+    .lq-pill.red   { border-color: rgba(239, 68, 68, 0.45); color: #991B1B; background: #FEE2E2; }
+    .lq-pill.blue  { border-color: rgba(59, 130, 246, 0.45); color: #1E40AF; background: #DBEAFE; }
+    .lq-pill.yellow{ border-color: rgba(245, 158, 11, 0.45); color: #92400E; background: #FEF3C7; }
+    .lq-pill.pink  { border-color: rgba(244, 63, 94, 0.35); color: #BE123C; background: #FFE4E6; }
+    .lq-subbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+
+    /* Mode Toggle Cards */
+    .mode-card { border-radius: 14px; padding: 11px 16px; border: 1px solid #CBD5E1; background: #F1F5F9; margin-bottom: 6px; color: #0F172A; font-size: 0.88rem; }
+    .mode-card.paper-active { border-color: #38BDF8; background: linear-gradient(90deg, #E0F2FE 0%, #BAE6FD 100%); }
+    .mode-card.real-active  { border-color: #34D399; background: linear-gradient(90deg, #D1FAE5 0%, #A7F3D0 100%); }
+
+    /* Tinted Top Capital + Live P&L Row (4 cards) */
+    .cap-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 10px 0 12px 0; }
+    @media (max-width: 1150px) { .cap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .cap-card { border-radius: 16px; padding: 14px 16px; background: #FFFFFF; box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
+        border: 1px solid var(--border-subtle); display: flex; align-items: center; gap: 13px; }
+    .cap-card.tint-green { background: linear-gradient(135deg, #FFFFFF 55%, #DCFCE7 100%); border-color: rgba(16, 185, 129, 0.3); }
+    .cap-card.tint-amber { background: linear-gradient(135deg, #FFFFFF 55%, #FEF3C7 100%); border-color: rgba(245, 158, 11, 0.3); }
+    .cap-card.tint-blue  { background: linear-gradient(135deg, #FFFFFF 55%, #DBEAFE 100%); border-color: rgba(59, 130, 246, 0.3); }
+    .cap-card.tint-violet{ background: linear-gradient(135deg, #FFFFFF 55%, #EDE9FE 100%); border-color: rgba(139, 92, 246, 0.3); }
+    .cap-icon { width: 44px; height: 44px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 1.25rem; flex-shrink: 0; color: #FFFFFF; }
+    .ic-green { background: linear-gradient(135deg, #10B981, #059669); }
+    .ic-amber { background: linear-gradient(135deg, #F59E0B, #D97706); }
+    .ic-blue  { background: linear-gradient(135deg, #3B82F6, #2563EB); }
+    .ic-violet{ background: linear-gradient(135deg, #8B5CF6, #6D28D9); }
+    .cap-label { font-size: 0.68rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: #475569; }
+    .cap-value { font-size: 1.42rem; font-weight: 800; font-family: 'JetBrains Mono', monospace; margin-top: 2px; line-height: 1.15; }
+
+    /* Solid Gradient Trade KPI Row (5 cards) */
+    .kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+    @media (max-width: 1100px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .kpi-tile { border-radius: 16px; padding: 14px 16px; color: #FFFFFF; box-shadow: 0 8px 20px rgba(15, 23, 42, 0.1);
+        display: flex; align-items: center; gap: 12px; }
+    .kt-blue   { background: linear-gradient(135deg, #3B82F6 0%, #4F46E5 100%); }
+    .kt-green  { background: linear-gradient(135deg, #10B981 0%, #047857 100%); }
+    .kt-red    { background: linear-gradient(135deg, #F43F5E 0%, #BE123C 100%); }
+    .kt-orange { background: linear-gradient(135deg, #F59E0B 0%, #EA580C 100%); }
+    .kt-purple { background: linear-gradient(135deg, #8B5CF6 0%, #6D28D9 100%); }
+    .kt-badge  { width: 42px; height: 42px; border-radius: 12px; background: rgba(255, 255, 255, 0.22);
+        display: flex; align-items: center; justify-content: center; font-size: 1.2rem; flex-shrink: 0; }
+    .kt-lbl    { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; opacity: 0.92; }
+    .kt-val    { font-size: 1.45rem; font-weight: 800; font-family: 'JetBrains Mono', monospace; line-height: 1.15; margin-top: 2px; }
+
+    .val-green { color: #047857; } .val-red { color: #B91C1C; } .val-blue { color: #1D4ED8; } .val-yellow { color: #B45309; } .val-purple { color: #6D28D9; }
+
+    /* Log Container + Royal Blue Table Header */
+    .lq-log-shell { background: #FFFFFF; border: 1px solid var(--border-subtle); border-radius: 18px; padding: 16px 18px;
+        box-shadow: 0 6px 20px rgba(15, 23, 42, 0.05); margin-bottom: 14px; }
+    .lq-log-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
+    .lq-log-title { font-size: 1.02rem; font-weight: 800; letter-spacing: 0.03em; color: #0F172A; text-transform: uppercase; }
+    .lq-log-meta { font-size: 0.74rem; color: #475569; font-family: 'JetBrains Mono', monospace; }
     .lq-section-header { display: flex; align-items: center; gap: 10px; margin: 16px 0 8px 0; padding-bottom: 6px; border-bottom: 1px solid var(--border-subtle); }
     .lq-section-title { font-size: 0.96rem; font-weight: 700; letter-spacing: 0.04em; color: #0F172A; text-transform: uppercase; }
-    .lq-table-wrap { overflow-x: auto; border-radius: 10px; border: 1px solid var(--border-subtle); background: #FFFFFF; margin-bottom: 12px; }
-    table.lq-table { width: 100%; border-collapse: collapse; font-size: 0.79rem; font-family: 'JetBrains Mono', monospace; }
-    table.lq-table thead tr { background: #F1F5F9; border-bottom: 1px solid rgba(56, 189, 248, 0.25); }
-    table.lq-table th { padding: 9px 10px; text-align: left; color: #64748B; font-family: 'Inter', sans-serif; font-size: 0.68rem; font-weight: 700; text-transform: uppercase; }
-    table.lq-table td { padding: 8px 10px; border-bottom: 1px solid rgba(148, 163, 184, 0.08); color: #1E293B; white-space: nowrap; }
-    table.lq-table tbody tr.row-target { background: rgba(16, 185, 129, 0.08); }
-    table.lq-table tbody tr.row-sl { background: rgba(239, 68, 68, 0.08); }
-    table.lq-table tbody tr.row-open { background: rgba(245, 158, 11, 0.07); }
-    .chip { display: inline-block; padding: 2px 7px; border-radius: 6px; font-size: 0.66rem; font-weight: 700; }
-    .chip-ce { background: rgba(16, 185, 129, 0.16); color: #047857; border: 1px solid rgba(16, 185, 129, 0.38); }
-    .chip-pe { background: rgba(239, 68, 68, 0.16); color: #B91C1C; border: 1px solid rgba(239, 68, 68, 0.38); }
-    .chip-atm { background: rgba(56, 189, 248, 0.18); color: #0369A1; border: 1px solid rgba(56, 189, 248, 0.4); }
-    .chip-target { background: rgba(16, 185, 129, 0.22); color: #047857; border: 1px solid rgba(16, 185, 129, 0.45); }
-    .chip-sl { background: rgba(239, 68, 68, 0.22); color: #B91C1C; border: 1px solid rgba(239, 68, 68, 0.45); }
-    .chip-open { background: rgba(245, 158, 11, 0.22); color: #B45309; border: 1px solid rgba(245, 158, 11, 0.45); }
-    .pnl-pos { color: #047857; font-weight: 700; } .pnl-neg { color: #B91C1C; font-weight: 700; } .pnl-neu { color: #64748B; }
+    .lq-table-wrap { overflow-x: auto; border-radius: 12px; border: 1px solid #CBD5E1; background: #FFFFFF; margin-bottom: 8px; }
+    table.lq-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; font-family: 'JetBrains Mono', monospace; }
+    table.lq-table thead tr { background: linear-gradient(90deg, #2563EB 0%, #3B82F6 100%); }
+    table.lq-table th { padding: 10px 11px; text-align: left; color: #FFFFFF; font-family: 'Inter', sans-serif; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
+    table.lq-table td { padding: 9px 11px; border-bottom: 1px solid #E2E8F0; color: #0F172A; white-space: nowrap; }
+    table.lq-table tbody tr.row-target { background: #ECFDF5; }
+    table.lq-table tbody tr.row-sl { background: #FEF2F2; }
+    table.lq-table tbody tr.row-open { background: #FFFBEB; }
+    .chip { display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; }
+    .chip-ce { background: #DCFCE7; color: #047857; border: 1px solid #86EFAC; }
+    .chip-pe { background: #FEE2E2; color: #B91C1C; border: 1px solid #FCA5A5; }
+    .chip-mc { background: #DBEAFE; color: #1D4ED8; border: 1px solid #93C5FD; margin-left: 4px; }
+    .chip-target { background: #DCFCE7; color: #047857; border: 1px solid #6EE7B7; }
+    .chip-sl { background: #FEE2E2; color: #B91C1C; border: 1px solid #FCA5A5; }
+    .chip-open { background: #FEF3C7; color: #B45309; border: 1px solid #FCD34D; }
+    .pnl-pos { color: #047857; font-weight: 800; } .pnl-neg { color: #DC2626; font-weight: 800; } .pnl-neu { color: #64748B; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -551,7 +641,6 @@ st.markdown(
 # 1. LEO QUANTA RULES (Exact Pine Script v6 BUSINESSMAN — Smart Levels rules)
 # =============================================================================
 EPS = 1e-9
-MAX_TRADES_PER_DAY = 10
 
 
 class Candle(NamedTuple):
@@ -909,7 +998,6 @@ def place_real_buy(
     use_super_order: bool = True,
     correlation_id: str = "",
 ) -> dict:
-    """Places a real BUY order on DhanHQ routed through the whitelisted TrueIP proxy."""
     if not proxy_url:
         raise RuntimeError("TrueIP Proxy URL is empty.")
 
@@ -1284,9 +1372,7 @@ class LiveRefreshWorker:
             with self._lock:
                 already_handled = order_key in self.placed_real_keys
                 day_placed_count = sum(1 for k in self.placed_real_keys if k[0] == day_str)
-            if already_handled:
-                continue
-            if day_placed_count >= max_daily:
+            if already_handled or day_placed_count >= max_daily:
                 continue
             sec_id = self.feed.ids.get(t.strike)
             if not sec_id:
@@ -1333,15 +1419,16 @@ def market_badge() -> tuple[str, str]:
     now = now_ist()
     t = now.strftime("%H:%M")
     if now.weekday() < 5 and "09:15" <= t <= "15:30":
-        return "NSE LIVE", "green"
+        return "MARKET: LIVE", "green"
     if now.weekday() < 5 and "09:00" <= t < "09:15":
-        return "PRE-OPEN", "yellow"
-    return "MARKET CLOSED", "red"
+        return "MARKET: PRE-OPEN", "yellow"
+    return "MARKET: CLOSED", "red"
 
 
 st.session_state.setdefault("paper_trade_on", True)
 st.session_state.setdefault("real_trade_on", False)
 st.session_state.setdefault("trueip_proxy_url", DEFAULT_TRUEIP_PROXY)
+st.session_state.setdefault("lq_nav", "Dashboard")
 
 
 def on_paper_toggle():
@@ -1395,12 +1482,12 @@ def render_trade_log_html(df: pd.DataFrame):
         pnl_str = f"+₹{pnl:,.0f}" if pnl > 0 else (f"-₹{abs(pnl):,.0f}" if pnl < 0 else "₹0")
         rows.append(
             f"<tr class='{row_cls}'><td><b>{r.get('Strike','')}</b>"
-            + (f" <span class='chip chip-atm'>{r.get('Tags')}</span>" if r.get('Tags') else "")
+            + (f"<span class='chip chip-mc'>{r.get('Tags')}</span>" if r.get('Tags') else "")
             + "</td>"
             f"<td><span class='chip {type_cls}'>{opt_type}</span></td>"
             f"<td>{r.get('Mode','')}</td><td>{r.get('Entry Time','')}</td><td>{r.get('Exit Time','')}</td>"
-            f"<td>₹{float(r.get('Entry',0)):,.2f}</td><td class='val-red'>₹{float(r.get('SL',0)):,.2f}</td>"
-            f"<td class='val-green'>₹{float(r.get('Target',0)):,.2f}</td><td>{ltp_str}</td>"
+            f"<td>₹{float(r.get('Entry',0)):,.2f}</td><td>₹{float(r.get('SL',0)):,.2f}</td>"
+            f"<td>₹{float(r.get('Target',0)):,.2f}</td><td>{ltp_str}</td>"
             f"<td>{int(r.get('Lots',0))}</td><td>{int(r.get('Qty',0))}</td>"
             f"<td><span class='chip {st_cls}'>{status}</span></td>"
             f"<td class='{pnl_cls}'>{pnl_str}</td></tr>"
@@ -1415,175 +1502,7 @@ def render_trade_log_html(df: pd.DataFrame):
 
 
 # =============================================================================
-# 5. SIDEBAR
-# =============================================================================
-with st.sidebar:
-    st.markdown('<div class="sidebar-brand"><div class="sidebar-brand-title">LEO QUANTA ⚡</div><div class="sidebar-brand-sub">Auto-Trading Bot</div></div>', unsafe_allow_html=True)
-    dhan_client_id = st.session_state["dhan_client_id"]
-    dhan_access_token = st.session_state["dhan_access_token"]
-    tok_info = get_token_expiry_info(dhan_access_token)
-
-    with st.expander("👤 Account & Dhan Token", expanded=False):
-        st.caption(f"User: **{st.session_state['lq_user']}**  •  Dhan: ••••{dhan_client_id[-4:]}")
-        if tok_info["message"]:
-            st.caption(tok_info["message"])
-        new_cid = st.text_input("Update Dhan Client ID", value=dhan_client_id, key="sb_dhan_cid").strip()
-        new_tok = st.text_input("Update Dhan Access Token", value=dhan_access_token, type="password", key="sb_dhan_tok").strip()
-        if st.button("💾 Save & Remember Dhan Creds", width="stretch"):
-            if new_cid and new_tok:
-                st.session_state["dhan_client_id"] = new_cid
-                st.session_state["dhan_access_token"] = new_tok
-                save_dhan_creds(st.session_state["lq_user"], new_cid, new_tok, st.session_state["trueip_proxy_url"])
-                fund_limits.clear()
-                st.success("Dhan Client ID & Access Token saved for your login.")
-                st.rerun()
-        st.button("Forget saved Dhan creds", on_click=lambda: disconnect_dhan(forget_saved=True), width="stretch")
-        st.button("Logout", on_click=logout, width="stretch")
-
-    with st.expander("⚙️ Scanner & TrueIP Proxy", expanded=True):
-        index_choice = st.selectbox("Index", ["NIFTY", "SENSEX"])
-        scan_date = st.date_input("Scan Date", value=now_ist().date())
-        try:
-            with st.spinner("Loading expiry list..."):
-                expiries = expiries_from(load_contracts(index_choice), scan_date)
-        except Exception as e:
-            expiries = []
-            st.caption(f"Expiry list did not load: {e}")
-        expiry_choice = None
-        if expiries:
-            expiry_choice = st.selectbox(
-                "Expiry (same as your TradingView chart)", expiries,
-                index=expiries.index(default_expiry(expiries, scan_date)),
-                format_func=lambda d: f"{d:%d %b %Y}", key=f"expiry_{index_choice}_{scan_date}")
-        timeframe = st.selectbox("Candle (minutes)", [1, 2, 3, 5], index=0)
-        price_min = st.number_input("Min option price (₹)", value=110, step=10)
-        price_max = st.number_input("Max option price (₹)", value=210, step=10)
-        each_side = st.slider("Strikes searched each side", 6, 20, 12)
-        proxy_in = st.text_input(
-            "TrueIP Proxy URL (IPv6)",
-            value=st.session_state["trueip_proxy_url"],
-            type="password",
-            placeholder=DEFAULT_TRUEIP_PROXY,
-        ).strip()
-        if proxy_in and proxy_in != st.session_state["trueip_proxy_url"]:
-            st.session_state["trueip_proxy_url"] = proxy_in
-            save_proxy_only(st.session_state["lq_user"], proxy_in)
-        elif not st.session_state["trueip_proxy_url"]:
-            st.session_state["trueip_proxy_url"] = DEFAULT_TRUEIP_PROXY
-        use_super_order = st.checkbox("Use Super Order (Entry + SL + Target)", value=True)
-    with st.expander("📐 LEO Quanta Rules", expanded=True):
-        big_915_min_range_pct = st.number_input("Big 9:15 Candle Threshold (%)", min_value=0.5, value=5.0, step=0.5)
-        max_wait_candles = st.number_input("Max Candles After Lower Candle", min_value=1, max_value=30, value=12)
-        sl_pct_below_entry = st.number_input("SL % Below Entry", min_value=0.1, max_value=90.0, value=10.0, step=0.5)
-        use_sl_pct_below_entry = st.checkbox("Use SL % Below Entry (Off = Lower Candle Low)", value=True)
-        max_sl_pts_100_to_200 = st.number_input("Max SL Pts (Entry 100-200)", min_value=0.5, value=15.0, step=0.5)
-        max_sl_pts_200_to_400 = st.number_input("Max SL Pts (Entry 200-400)", min_value=0.5, value=20.0, step=0.5)
-        skip_entry_above_400 = st.checkbox("Auto-Skip Entry Above 400", value=True)
-        use_fifty_pct_rule = st.checkbox("Apply 50% Lower-Candle Range Rule", value=True)
-        risk_per_trade = st.number_input("Risk Per Trade (₹)", value=2500, step=500)
-        target_amount = st.number_input("Target Profit (₹)", value=10000, step=500)
-        max_trades_per_day = st.number_input("Max Trades Per Day", min_value=1, max_value=50, value=MAX_TRADES_PER_DAY, step=1)
-        cooldown_candles = st.number_input("Cooling Period (bars) after Target", min_value=0, value=5)
-        sl_cooldown_pct = st.number_input("SL Cooldown Drop %", min_value=0.1, value=5.0, step=0.1)
-        weak_move_pct = st.number_input("Min Profit % to Enforce SL Cooldown", min_value=0.0, value=1.0, step=0.1)
-        auto_hide_weak_entry = st.checkbox("Auto-Hide Weak SL Entry (< Min Profit %)", value=True)
-
-rule_values = dict(
-    risk_per_trade=risk_per_trade,
-    target_amount=target_amount,
-    price_min=price_min,
-    price_max=price_max,
-    sl_pct_below_entry=sl_pct_below_entry,
-    use_sl_pct_below_entry=use_sl_pct_below_entry,
-    big_915_min_range_pct=big_915_min_range_pct,
-    max_sl_pts_100_to_200=max_sl_pts_100_to_200,
-    max_sl_pts_200_to_400=max_sl_pts_200_to_400,
-    skip_entry_above_400=skip_entry_above_400,
-    max_wait_candles=int(max_wait_candles),
-    use_fifty_pct_rule=use_fifty_pct_rule,
-    max_trades_per_day=int(max_trades_per_day),
-    cooldown_candles=int(cooldown_candles),
-    sl_cooldown_pct=sl_cooldown_pct,
-    weak_move_pct=weak_move_pct,
-    auto_hide_weak_entry=auto_hide_weak_entry,
-)
-
-# =============================================================================
-# 6. HEADER + LIVE 1S CLOCK + TOKEN REMINDER + TOGGLES
-# =============================================================================
-real_on_now = bool(st.session_state.get("real_trade_on", False))
-paper_on_now = bool(st.session_state.get("paper_trade_on", True))
-active_mode = "REAL" if real_on_now else ("PAPER" if paper_on_now else "OFF")
-mode_label = {"REAL": "REAL TRADE ON", "PAPER": "PAPER TRADE ON", "OFF": "BOT PAUSED"}[active_mode]
-mode_color = {"REAL": "green", "PAPER": "blue", "OFF": "yellow"}[active_mode]
-mkt_label, mkt_color = market_badge()
-
-
-def is_after_914_today() -> bool:
-    now = now_ist()
-    return scan_date == now.date() and now.weekday() < 5 and now.time() >= AUTO_REFRESH_START
-
-
-def is_live() -> bool:
-    now = now_ist()
-    return scan_date == now.date() and now.weekday() < 5 and MARKET_OPEN <= now.time() <= dtime(15, 31)
-
-
-@st.fragment(run_every=1 if is_after_914_today() else None)
-def render_live_clock():
-    now = now_ist()
-    last_tick = st.session_state.get("last_tick")
-    age_txt = f"{max(0, int((now - last_tick).total_seconds()))}s ago" if last_tick else "—"
-    live_pnl = st.session_state.get("live_total_pnl")
-    pnl_pill = ""
-    if live_pnl is not None:
-        p_cls = "green" if float(live_pnl) >= 0 else "red"
-        p_str = f"+₹{float(live_pnl):,.0f}" if float(live_pnl) > 0 else f"-₹{abs(float(live_pnl)):,.0f}" if float(live_pnl) < 0 else "₹0"
-        pnl_pill = f"<span class='lq-pill {p_cls}'>💰 LIVE P&amp;L: {p_str}</span>"
-    st.markdown(
-        f"<span class='lq-pill blue'>🕒 IST: {now:%H:%M:%S}</span>"
-        f"<span class='lq-pill'>TICK: {age_txt}</span>"
-        f"{pnl_pill}",
-        unsafe_allow_html=True,
-    )
-
-
-st.markdown(
-    f"""
-    <div class="lq-header">
-        <div><p class="lq-title">LEO QUANTA ⚡</p><p class="lq-subtitle">LIVE DHANHQ / NSE SCANNER</p></div>
-        <div>
-            <span class="lq-pill {mode_color}">{mode_label}</span>
-            <span class="lq-pill green">DHAN CONNECTED</span>
-            <span class="lq-pill {mkt_color}">{mkt_label}</span>
-            <span class="lq-pill blue">{index_choice}</span>
-        </div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-render_live_clock()
-
-if tok_info["status"] == "expired":
-    st.error(f"⏰ {tok_info['message']}")
-elif tok_info["status"] == "expiring_soon":
-    st.warning(f"⏳ {tok_info['message']}")
-
-m_left, m_right = st.columns(2)
-with m_left:
-    p_cls = "mode-card paper-active" if paper_on_now else "mode-card"
-    st.markdown(f'<div class="{p_cls}"><b>📝 PAPER TRADE</b> — Turning ON auto-turns Real OFF</div>', unsafe_allow_html=True)
-    st.toggle("ON PAPER TRADE", key="paper_trade_on", on_change=on_paper_toggle)
-with m_right:
-    r_cls = "mode-card real-active" if real_on_now else "mode-card"
-    st.markdown(f'<div class="{r_cls}"><b>💸 REAL TRADE (DhanHQ NSE)</b> — Turning ON auto-turns Paper OFF</div>', unsafe_allow_html=True)
-    st.toggle("ON REAL TRADE", key="real_trade_on", on_change=on_real_toggle)
-if active_mode == "REAL":
-    st.error("REAL TRADE ACTIVE: Live orders will be sent to DhanHQ through your TrueIP IPv6 proxy.")
-
-
-# =============================================================================
-# 7. DASHBOARD PANEL (Auto-refresh 1s after 09:14 IST only)
+# 5. SIDEBAR NAVIGATION + SCAN SETUP + RULES
 # =============================================================================
 @st.cache_data(ttl=15, show_spinner=False)
 def fund_limits(client_id, token):
@@ -1612,17 +1531,237 @@ def drop_feed():
         feed.stop()
 
 
+NAV_ITEMS = ["Dashboard", "Account & Token", "Scanner & Proxy", "Trade Log", "Reports", "Settings"]
+
+with st.sidebar:
+    st.markdown(
+        f'<div class="lq-sb-brand">'
+        f'<img class="lq-sb-lion" src="{LION_DATA_URI}" alt="LEO QUANTA"/>'
+        f'<div class="lq-sb-title">LEO QUANTA ⚡</div>'
+        f'<div class="lq-sb-sub">AUTO-TRADING BOT</div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+    nav_choice = st.radio(
+        "Navigation",
+        NAV_ITEMS,
+        key="lq_nav",
+        label_visibility="collapsed",
+        format_func=lambda n: {
+            "Dashboard": "🏠  Dashboard",
+            "Account & Token": "👤  Account & Token",
+            "Scanner & Proxy": "🎯  Scanner & Proxy",
+            "Trade Log": "📄  Trade Log",
+            "Reports": "📊  Reports",
+            "Settings": "⚙️  Settings",
+        }[n],
+    )
+
+    dhan_client_id = st.session_state["dhan_client_id"]
+    dhan_access_token = st.session_state["dhan_access_token"]
+    tok_info = get_token_expiry_info(dhan_access_token)
+
+    st.markdown('<div class="lq-sb-setup-hdr">⚙️ Scan Setup</div>', unsafe_allow_html=True)
+    index_choice = st.selectbox("Index", ["NIFTY", "SENSEX"], key="sb_index")
+    scan_date = st.date_input("Scan Date", value=now_ist().date(), key="sb_scan_date")
+    try:
+        with st.spinner("Loading expiry list..."):
+            expiries = expiries_from(load_contracts(index_choice), scan_date)
+    except Exception as e:
+        expiries = []
+        st.caption(f"Expiry list did not load: {e}")
+    expiry_choice = None
+    if expiries:
+        expiry_choice = st.selectbox(
+            "Expiry", expiries,
+            index=expiries.index(default_expiry(expiries, scan_date)),
+            format_func=lambda d: f"{d:%d %b %Y}", key=f"expiry_{index_choice}_{scan_date}",
+        )
+    timeframe = st.selectbox("Candle (min)", [1, 2, 3, 5], index=0, key="sb_tf")
+    run_scanner_clicked = st.button("▶  Run Scanner", key="lq_run_scanner", width="stretch")
+    if run_scanner_clicked:
+        st.session_state.pop("scan_failed", None)
+        drop_feed()
+
+    with st.expander("🎯 Price Range & TrueIP Proxy", expanded=(nav_choice == "Scanner & Proxy")):
+        price_min = st.number_input("Min option price (₹)", value=110, step=10)
+        price_max = st.number_input("Max option price (₹)", value=210, step=10)
+        each_side = st.slider("Strikes searched each side", 6, 20, 12)
+        proxy_in = st.text_input(
+            "TrueIP Proxy URL (IPv6)",
+            value=st.session_state["trueip_proxy_url"],
+            type="password",
+            placeholder=DEFAULT_TRUEIP_PROXY,
+        ).strip()
+        if proxy_in and proxy_in != st.session_state["trueip_proxy_url"]:
+            st.session_state["trueip_proxy_url"] = proxy_in
+            save_proxy_only(st.session_state["lq_user"], proxy_in)
+        elif not st.session_state["trueip_proxy_url"]:
+            st.session_state["trueip_proxy_url"] = DEFAULT_TRUEIP_PROXY
+        use_super_order = st.checkbox("Use Super Order (Entry + SL + Target)", value=True)
+
+    with st.expander("📐 LEO Quanta Rules", expanded=(nav_choice == "Settings")):
+        big_915_min_range_pct = st.number_input("Big 9:15 Candle Threshold (%)", min_value=0.5, value=5.0, step=0.5)
+        max_wait_candles = st.number_input("Max Candles After Lower Candle", min_value=1, max_value=30, value=12)
+        sl_pct_below_entry = st.number_input("SL % Below Entry", min_value=0.1, max_value=90.0, value=10.0, step=0.5)
+        use_sl_pct_below_entry = st.checkbox("Use SL % Below Entry (Off = Lower Candle Low)", value=True)
+        max_sl_pts_100_to_200 = st.number_input("Max SL Pts (Entry 100-200)", min_value=0.5, value=15.0, step=0.5)
+        max_sl_pts_200_to_400 = st.number_input("Max SL Pts (Entry 200-400)", min_value=0.5, value=20.0, step=0.5)
+        skip_entry_above_400 = st.checkbox("Auto-Skip Entry Above 400", value=True)
+        use_fifty_pct_rule = st.checkbox("Apply 50% Lower-Candle Range Rule", value=True)
+        risk_per_trade = st.number_input("Risk Per Trade (₹)", value=2500, step=500)
+        target_amount = st.number_input("Target Profit (₹)", value=10000, step=500)
+        max_trades_per_day = st.number_input("Max Trades Per Day", min_value=1, max_value=50, value=MAX_TRADES_PER_DAY, step=1)
+        cooldown_candles = st.number_input("Cooling Period (bars) after Target", min_value=0, value=5)
+        sl_cooldown_pct = st.number_input("SL Cooldown Drop %", min_value=0.1, value=5.0, step=0.1)
+        weak_move_pct = st.number_input("Min Profit % to Enforce SL Cooldown", min_value=0.0, value=1.0, step=0.1)
+        auto_hide_weak_entry = st.checkbox("Auto-Hide Weak SL Entry (< Min Profit %)", value=True)
+
+    with st.expander("👤 Account & Dhan Token", expanded=(nav_choice == "Account & Token")):
+        st.caption(f"User: **{st.session_state['lq_user']}**  •  Dhan: ••••{dhan_client_id[-4:]}")
+        if tok_info["message"]:
+            st.caption(tok_info["message"])
+        new_cid = st.text_input("Update Dhan Client ID", value=dhan_client_id, key="sb_dhan_cid").strip()
+        new_tok = st.text_input("Update Dhan Access Token", value=dhan_access_token, type="password", key="sb_dhan_tok").strip()
+        if st.button("💾 Save & Remember Dhan Creds", width="stretch"):
+            if new_cid and new_tok:
+                st.session_state["dhan_client_id"] = new_cid
+                st.session_state["dhan_access_token"] = new_tok
+                save_dhan_creds(st.session_state["lq_user"], new_cid, new_tok, st.session_state["trueip_proxy_url"])
+                fund_limits.clear()
+                st.success("Dhan Client ID & Access Token saved for your login.")
+                st.rerun()
+        st.button("Forget saved Dhan creds", on_click=lambda: disconnect_dhan(forget_saved=True), width="stretch")
+        st.button("Logout", on_click=logout, width="stretch")
+
+rule_values = dict(
+    risk_per_trade=risk_per_trade,
+    target_amount=target_amount,
+    price_min=price_min,
+    price_max=price_max,
+    sl_pct_below_entry=sl_pct_below_entry,
+    use_sl_pct_below_entry=use_sl_pct_below_entry,
+    big_915_min_range_pct=big_915_min_range_pct,
+    max_sl_pts_100_to_200=max_sl_pts_100_to_200,
+    max_sl_pts_200_to_400=max_sl_pts_200_to_400,
+    skip_entry_above_400=skip_entry_above_400,
+    max_wait_candles=int(max_wait_candles),
+    use_fifty_pct_rule=use_fifty_pct_rule,
+    max_trades_per_day=int(max_trades_per_day),
+    cooldown_candles=int(cooldown_candles),
+    sl_cooldown_pct=sl_cooldown_pct,
+    weak_move_pct=weak_move_pct,
+    auto_hide_weak_entry=auto_hide_weak_entry,
+)
+
+# =============================================================================
+# 6. HEADER + SINGLE-SOURCE LIVE P&L PILL + MODE TOGGLES
+# =============================================================================
+real_on_now = bool(st.session_state.get("real_trade_on", False))
+paper_on_now = bool(st.session_state.get("paper_trade_on", True))
+active_mode = "REAL" if real_on_now else ("PAPER" if paper_on_now else "OFF")
+mode_label = {"REAL": "REAL TRADE: ON", "PAPER": "PAPER TRADE: ON", "OFF": "BOT: PAUSED"}[active_mode]
+mode_color = {"REAL": "green", "PAPER": "green", "OFF": "yellow"}[active_mode]
+mkt_label, mkt_color = market_badge()
+
+
+def is_after_914_today() -> bool:
+    now = now_ist()
+    return scan_date == now.date() and now.weekday() < 5 and now.time() >= AUTO_REFRESH_START
+
+
+def is_live() -> bool:
+    now = now_ist()
+    return scan_date == now.date() and now.weekday() < 5 and MARKET_OPEN <= now.time() <= dtime(15, 31)
+
+
+def format_inr_signed(val: float) -> str:
+    if val > 0:
+        return f"+₹{val:,.0f}"
+    if val < 0:
+        return f"-₹{abs(val):,.0f}"
+    return "₹0"
+
+
+st.markdown(
+    f"""
+    <div class="lq-header">
+        <div class="lq-brand-left">
+            <img class="lq-hdr-lion" src="{LION_DATA_URI}" alt="LEO QUANTA"/>
+            <div>
+                <p class="lq-title">LEO QUANTA ⚡</p>
+                <p class="lq-subtitle">LIVE DHANHQ / NSE SCANNER</p>
+            </div>
+        </div>
+        <div class="lq-badges-row">
+            <span class="lq-pill {mode_color}">🎓 {mode_label}</span>
+            <span class="lq-pill green">🔗 DHAN: CONNECTED</span>
+            <span class="lq-pill {mkt_color}">📅 {mkt_label}</span>
+            <span class="lq-pill blue">{index_choice} ⌄</span>
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+@st.fragment(run_every=1 if is_after_914_today() else None)
+def render_status_bar():
+    now = now_ist()
+    last_tick = st.session_state.get("last_tick")
+    age_txt = f"{max(0, int((now - last_tick).total_seconds()))}s ago" if last_tick else "1s ago"
+    # Single source of truth: exact same total_pnl used by the TOTAL P&L (LIVE) card
+    total_pnl = float(st.session_state.get("single_source_pnl", 0.0))
+    pnl_pill_cls = "green" if total_pnl >= 0 else "pink"
+    st.markdown(
+        f'<div class="lq-subbar">'
+        f'<span class="lq-pill blue">🕒 IST: {now:%H:%M:%S}</span>'
+        f'<span class="lq-pill">📡 TICK: {age_txt}</span>'
+        f'<span class="lq-pill {pnl_pill_cls}">📈 LIVE P&amp;L: {format_inr_signed(total_pnl)}</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+
+render_status_bar()
+
+if tok_info["status"] == "expired":
+    st.error(f"⏰ {tok_info['message']}")
+elif tok_info["status"] == "expiring_soon":
+    st.warning(f"⏳ {tok_info['message']}")
+
+m_left, m_right = st.columns(2)
+with m_left:
+    p_cls = "mode-card paper-active" if paper_on_now else "mode-card"
+    st.markdown(f'<div class="{p_cls}">✈ <b>PAPER TRADE</b> — Turning ON auto-turns Real OFF</div>', unsafe_allow_html=True)
+    st.toggle("ON PAPER TRADE", key="paper_trade_on", on_change=on_paper_toggle)
+with m_right:
+    r_cls = "mode-card real-active" if real_on_now else "mode-card"
+    st.markdown(f'<div class="{r_cls}">❖ <b>REAL TRADE (DhanHQ NSE)</b> — Turning ON auto-turns Paper OFF</div>', unsafe_allow_html=True)
+    st.toggle("ON REAL TRADE", key="real_trade_on", on_change=on_real_toggle)
+if active_mode == "REAL":
+    st.error("REAL TRADE ACTIVE: Live orders will be sent to DhanHQ through your TrueIP IPv6 proxy.")
+
+
+# =============================================================================
+# 7. DASHBOARD PANEL (Auto-refresh 1s after 09:14 IST only)
+# =============================================================================
 @st.fragment(run_every=1 if is_after_914_today() else None)
 def render_dashboard():
     funds = fund_limits(dhan_client_id, dhan_access_token) or (0.0, 0.0, 0.0)
+    total_pnl = float(st.session_state.get("single_source_pnl", 0.0))
+    pnl_color_cls = "val-green" if total_pnl >= 0 else "val-red"
+
     st.markdown(
         f"""<div class="cap-grid">
-        <div class="cap-card"><div class="cap-label">Available Capital (Dhan)</div><div class="cap-value">₹{funds[0]:,.2f}</div></div>
-        <div class="cap-card"><div class="cap-label">Margin Utilized</div><div class="cap-value" style="color:#B45309;">₹{funds[1]:,.2f}</div></div>
-        <div class="cap-card"><div class="cap-label">Start-of-Day Limit</div><div class="cap-value" style="color:#0369A1;">₹{funds[2]:,.2f}</div></div>
+        <div class="cap-card tint-green"><div class="cap-icon ic-green">👛</div><div><div class="cap-label">Available Capital (Dhan)</div><div class="cap-value val-green">₹{funds[0]:,.2f}</div></div></div>
+        <div class="cap-card tint-amber"><div class="cap-icon ic-amber">🥞</div><div><div class="cap-label">Margin Utilized</div><div class="cap-value val-yellow">₹{funds[1]:,.2f}</div></div></div>
+        <div class="cap-card tint-blue"><div class="cap-icon ic-blue">🛡️</div><div><div class="cap-label">Start-of-Day Limit</div><div class="cap-value val-blue">₹{funds[2]:,.2f}</div></div></div>
+        <div class="cap-card tint-violet"><div class="cap-icon ic-violet">📈</div><div><div class="cap-label">Total P&amp;L (Live)</div><div class="cap-value {pnl_color_cls}">₹{total_pnl:,.0f}</div></div></div>
         </div>""",
         unsafe_allow_html=True,
     )
+
     if scan_date.weekday() >= 5:
         st.warning("NSE is closed on Saturday and Sunday. Select a trading day.")
         return
@@ -1637,12 +1776,6 @@ def render_dashboard():
 
     signature = (dhan_client_id, dhan_access_token, index_choice, scan_date, each_side, expiry_choice)
     feed = st.session_state.get("feed")
-    col_btn, col_sync = st.columns([1.2, 4])
-    with col_btn:
-        reload_clicked = st.button("🔄 Reload full day / Sync UI")
-    if reload_clicked:
-        st.session_state.pop("scan_failed", None)
-        feed = None
 
     if feed is None or st.session_state.get("feed_signature") != signature:
         failed = st.session_state.get("scan_failed")
@@ -1704,19 +1837,13 @@ def render_dashboard():
     last_tick = snap["updated_at"] or feed.updated_at
     st.session_state["last_tick"] = last_tick
 
-    with col_sync:
-        auto_tag = "auto-refresh 1s ON (after 09:14)" if is_after_914_today() else "auto-refresh OFF (before 09:14)"
-        age_txt = f" ({max(0, int((now_ist() - last_tick).total_seconds()))}s ago)" if last_tick else ""
-        status = f"LIVE • last tick {last_tick:%H:%M:%S}{age_txt} • {auto_tag}" if (live and last_tick) else f"PAST / CLOSED DAY • {auto_tag}"
-        st.caption(f"{status} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles • Max {rules.max_trades_per_day}/day")
-
     if snap["error"]:
         if is_token_error_text(snap["error"]):
             st.error(f"⏰ Dhan Token Expired / Invalid: {snap['error']}")
         else:
             st.warning(f"Backend refresh note: {snap['error']}")
     if feed.failed:
-        st.warning("Some strikes did not load. Press Reload full day. " + "; ".join(feed.failed[:3]))
+        st.warning("Some strikes did not load. Press Run Scanner. " + "; ".join(feed.failed[:3]))
 
     trade_rows = []
     for t in day_trades:
@@ -1729,68 +1856,90 @@ def render_dashboard():
     status_col = trades["Status"] if not trades.empty else pd.Series(dtype=str)
     t_cnt, s_cnt = int((status_col == "TARGET HIT").sum()), int((status_col == "SL HIT").sum())
     o_cnt = int((status_col == "OPEN").sum())
-    total_pnl = float(trades["P&L (₹)"].sum()) if not trades.empty else 0.0
-    st.session_state["live_total_pnl"] = total_pnl
+    computed_total_pnl = float(trades["P&L (₹)"].sum()) if not trades.empty else 0.0
+    st.session_state["single_source_pnl"] = computed_total_pnl
     win = t_cnt / (t_cnt + s_cnt) * 100 if t_cnt + s_cnt else 0.0
+
     st.markdown(
         f"""<div class="kpi-grid">
-        <div class="kpi-card"><div class="kpi-label">Total Entries</div><div class="kpi-value val-blue">{len(trades)}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Target Hits</div><div class="kpi-value val-green">{t_cnt}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Stop Loss Hits</div><div class="kpi-value val-red">{s_cnt}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Open</div><div class="kpi-value val-yellow">{o_cnt}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Total P&amp;L (Live)</div><div class="kpi-value {'val-green' if total_pnl >= 0 else 'val-red'}">₹{total_pnl:,.0f}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Win Rate</div><div class="kpi-value val-purple">{win:.1f}%</div></div>
+        <div class="kpi-tile kt-blue"><div class="kt-badge">🎯</div><div><div class="kt-lbl">Total Entries</div><div class="kt-val">{len(trades)}</div></div></div>
+        <div class="kpi-tile kt-green"><div class="kt-badge">✓</div><div><div class="kt-lbl">Target Hits</div><div class="kt-val">{t_cnt}</div></div></div>
+        <div class="kpi-tile kt-red"><div class="kt-badge">✕</div><div><div class="kt-lbl">Stop Loss Hits</div><div class="kt-val">{s_cnt}</div></div></div>
+        <div class="kpi-tile kt-orange"><div class="kt-badge">⏳</div><div><div class="kt-lbl">Open</div><div class="kt-val">{o_cnt}</div></div></div>
+        <div class="kpi-tile kt-purple"><div class="kt-badge">🏆</div><div><div class="kt-lbl">Win Rate</div><div class="kt-val">{win:.1f}%</div></div></div>
         </div>""",
         unsafe_allow_html=True,
     )
 
-    title = "📝 Paper Trade Log" if active_mode == "PAPER" else "📜 Signal / Real Trade Log"
-    title += f" • {timeframe}-min candles • {feed.expiry:%d %b} expiry"
-    st.markdown(f'<div class="lq-section-header"><span class="lq-section-title">{title}</span></div>', unsafe_allow_html=True)
+    log_title = "PAPER TRADE LOG" if active_mode == "PAPER" else "SIGNAL / REAL TRADE LOG"
+    log_title += f" - {timeframe}-MIN CANDLES - {feed.expiry:%d %b} EXPIRY"
+    auto_tag = "auto-refresh 1s ON (after 09:14)" if is_after_914_today() else "auto-refresh OFF (before 09:14)"
+    age_txt = f" ({max(0, int((now_ist() - last_tick).total_seconds()))}s ago)" if last_tick else ""
+    day_state = f"LIVE • last tick {last_tick:%H:%M:%S}{age_txt}" if (live and last_tick) else "PAST / CLOSED DAY"
+    meta_text = f"{day_state} • {auto_tag} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles • Max {rules.max_trades_per_day}/day"
+
+    st.markdown('<div class="lq-log-shell">', unsafe_allow_html=True)
+    hdr_col, btn_col = st.columns([6.5, 0.6])
+    with hdr_col:
+        st.markdown(
+            f'<div class="lq-log-top">'
+            f'<span class="lq-log-title">📊 {escape(log_title)}</span>'
+            f'<span class="lq-log-meta">{escape(meta_text)}</span>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+    with btn_col:
+        if st.button("↻", key="lq_sync_refresh", help="Reload full day / Sync UI"):
+            st.session_state.pop("scan_failed", None)
+            drop_feed()
+            st.rerun()
+
     if trades.empty:
         st.info("No entry yet.")
     else:
         render_trade_log_html(trades)
+    st.markdown("</div>", unsafe_allow_html=True)
 
     if snap["order_events"]:
         st.markdown('<div class="lq-section-header"><span class="lq-section-title">📡 Backend Order Dispatch Log</span></div>', unsafe_allow_html=True)
         for ev in snap["order_events"]:
             st.code(ev, language=None)
 
-    st.markdown('<div class="lq-section-header"><span class="lq-section-title">🔍 Check one strike (compare with its TradingView chart)</span></div>', unsafe_allow_html=True)
-    pick = st.selectbox("Strike", sorted(view), index=None, placeholder="Choose a strike, for example 25650 PE", key="check_strike")
-    if pick:
-        side, prev, bars, unfinished = view[pick]
-        own = run_strike(bars, prev, rules, pick, side, unfinished)
-        st.caption(f"All signals of {pick}, expiry {feed.expiry:%d %b %Y}.")
-        if own:
-            own_ltp = live_prices.get(pick, bars[-1].close if bars else None)
-            render_trade_log_html(pd.DataFrame([t.row(live_ltp=own_ltp) for t in own]))
-        else:
-            st.info("No entry on this strike.")
-        st.caption("Levels: " + "  •  ".join(f"{name} {value:.2f}" for name, value in levels(*prev).items()))
+    if nav_choice in ("Dashboard", "Scanner & Proxy", "Reports"):
+        st.markdown('<div class="lq-section-header"><span class="lq-section-title">🔍 Check one strike (compare with its TradingView chart)</span></div>', unsafe_allow_html=True)
+        pick = st.selectbox("Strike", sorted(view), index=None, placeholder="Choose a strike, for example 25650 PE", key="check_strike")
+        if pick:
+            side, prev, bars, unfinished = view[pick]
+            own = run_strike(bars, prev, rules, pick, side, unfinished)
+            st.caption(f"All signals of {pick}, expiry {feed.expiry:%d %b %Y}.")
+            if own:
+                own_ltp = live_prices.get(pick, bars[-1].close if bars else None)
+                render_trade_log_html(pd.DataFrame([t.row(live_ltp=own_ltp) for t in own]))
+            else:
+                st.info("No entry on this strike.")
+            st.caption("Levels: " + "  •  ".join(f"{name} {value:.2f}" for name, value in levels(*prev).items()))
 
-    rows = []
-    for label, (side, prev, bars, _) in view.items():
-        mine = trades[trades["Strike"] == label] if not trades.empty else trades
-        in_range = any(b.low <= price_max and b.high >= price_min for b in bars)
-        if not (in_range or len(mine)):
-            continue
-        rows.append({
-            "Strike": label,
-            "Type": side,
-            "9:15 Price (₹)": bars[0].open,
-            "Last Price (₹)": live_prices.get(label, bars[-1].close),
-            "Entries": len(mine),
-            "Target Hit": int((mine["Status"] == "TARGET HIT").sum()) if len(mine) else 0,
-            "SL Hit": int((mine["Status"] == "SL HIT").sum()) if len(mine) else 0,
-            "Net P&L (₹)": float(mine["P&L (₹)"].sum()) if len(mine) else 0.0,
-        })
-    st.markdown(f'<div class="lq-section-header"><span class="lq-section-title">🎯 Strikes that traded in ₹{price_min}-{price_max} (CE + PE)</span></div>', unsafe_allow_html=True)
-    if rows:
-        render_strike_table_html(pd.DataFrame(rows).sort_values("Strike"))
-    else:
-        st.info("No strike has traded in your price range.")
+        rows = []
+        for label, (side, prev, bars, _) in view.items():
+            mine = trades[trades["Strike"] == label] if not trades.empty else trades
+            in_range = any(b.low <= price_max and b.high >= price_min for b in bars)
+            if not (in_range or len(mine)):
+                continue
+            rows.append({
+                "Strike": label,
+                "Type": side,
+                "9:15 Price (₹)": bars[0].open,
+                "Last Price (₹)": live_prices.get(label, bars[-1].close),
+                "Entries": len(mine),
+                "Target Hit": int((mine["Status"] == "TARGET HIT").sum()) if len(mine) else 0,
+                "SL Hit": int((mine["Status"] == "SL HIT").sum()) if len(mine) else 0,
+                "Net P&L (₹)": float(mine["P&L (₹)"].sum()) if len(mine) else 0.0,
+            })
+        st.markdown(f'<div class="lq-section-header"><span class="lq-section-title">🎯 Strikes that traded in ₹{price_min}-{price_max} (CE + PE)</span></div>', unsafe_allow_html=True)
+        if rows:
+            render_strike_table_html(pd.DataFrame(rows).sort_values("Strike"))
+        else:
+            st.info("No strike has traded in your price range.")
 
     if active_mode == "REAL":
         st.markdown('<div class="lq-section-header"><span class="lq-section-title">📘 Live DhanHQ Order Book</span></div>', unsafe_allow_html=True)
