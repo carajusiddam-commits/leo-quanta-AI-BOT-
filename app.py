@@ -24,7 +24,7 @@ from dhanhq import DhanContext, dhanhq
 
 st.set_page_config(
     page_title="LEO QUANTA — Live DhanHQ Auto-Trading Bot",
-    page_icon="🦁",
+    page_icon="⚡",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -40,36 +40,6 @@ MAX_FAILS, LOCK_SECONDS = 5, 300      # 5 wrong tries -> wait 5 minutes
 IST = timezone(timedelta(hours=5, minutes=30))
 DEFAULT_TRUEIP_PROXY = "http://u1587_7f881963:ywlbWyRzOvlS4Jq8@ipv6-mumbai.trueip.in:11587"
 MAX_TRADES_PER_DAY = 10
-
-
-def _load_lion_logo_uri() -> str:
-    candidates = [
-        APP_DIR / "lion_logo.png",
-        APP_DIR / "assets" / "lion_logo.png",
-        APP_DIR / "Bold Golden Lion Profile Logo.png",
-        APP_DIR / "assets" / "Bold Golden Lion Profile Logo.png",
-    ]
-    for path in candidates:
-        if path.is_file():
-            b64 = base64.b64encode(path.read_bytes()).decode("ascii")
-            return f"data:image/png;base64,{b64}"
-    # Clean golden-lion vector fallback if image file is not yet placed on disk
-    svg = (
-        '<svg viewBox="0 0 64 64" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">'
-        '<circle cx="32" cy="32" r="30" fill="#0F172A" stroke="#F59E0B" stroke-width="2.5"/>'
-        '<path d="M32 8 L37 14 L44 11 L45 18 L53 19 L50 26 L56 32 L50 38 L53 45 L45 46 L44 53 L37 50 L32 56 '
-        'L27 50 L20 53 L19 46 L11 45 L14 38 L8 32 L14 26 L11 19 L19 18 L20 11 L27 14 Z" '
-        'fill="#F59E0B" stroke="#FDE68A" stroke-width="1.2"/>'
-        '<circle cx="32" cy="33" r="14" fill="#FBBF24" stroke="#78350F" stroke-width="1.6"/>'
-        '<circle cx="27.5" cy="30.5" r="2.1" fill="#0F172A"/><circle cx="36.5" cy="30.5" r="2.1" fill="#0F172A"/>'
-        '<polygon points="32,33.5 29.5,37 34.5,37" fill="#92400E"/>'
-        '<path d="M28.5 40 Q32 42.5 35.5 40" fill="none" stroke="#78350F" stroke-width="1.6" stroke-linecap="round"/>'
-        '</svg>'
-    )
-    return "data:image/svg+xml;utf8," + requests.utils.quote(svg)
-
-
-LION_DATA_URI = _load_lion_logo_uri()
 
 AUTH_CSS = """
 <style>
@@ -159,7 +129,7 @@ def now_ist() -> datetime:
 
 def welcome_card(badge: str, title: str, subtitle: str) -> str:
     return (
-        f'<div class="lq-welcome"><div class="row"><span class="brand">🦁 LEO QUANTA</span><span class="secure">{badge}</span></div>'
+        f'<div class="lq-welcome"><div class="row"><span class="brand">⚡ LEO QUANTA</span><span class="secure">{badge}</span></div>'
         f'<div class="title">{title}</div><div class="sub">{subtitle}</div></div>'
     )
 
@@ -429,8 +399,8 @@ def render_login_page():
     with left:
         st.html(HERO_HTML)
     with right:
-        st.html(welcome_card("🔒 SECURE ACCESS", "Welcome Back!", "Access your intelligent trading dashboard."))
-        login_tab, register_tab = st.tabs(["🔑 Login", "📝 Register New User"])
+        st.html(welcome_card("SECURE ACCESS", "Welcome Back!", "Access your intelligent trading dashboard."))
+        login_tab, register_tab = st.tabs(["Login", "Register New User"])
         with login_tab:
             with st.form("lq_login_form"):
                 user_id = st.text_input("User ID", placeholder="Enter your User ID", autocomplete="username").strip()
@@ -533,10 +503,9 @@ st.markdown(
     section[data-testid="stSidebar"] label, section[data-testid="stSidebar"] p, section[data-testid="stSidebar"] span {
         color: #E2E8F0;
     }
-    .lq-sb-brand { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 6px 8px 12px 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.16); margin-bottom: 10px; }
-    .lq-sb-lion { width: 64px; height: 64px; border-radius: 999px; object-fit: cover; border: 2px solid #F59E0B; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35); margin-bottom: 6px; }
-    .lq-sb-title { font-size: 1.18rem; font-weight: 800; letter-spacing: 0.05em; color: #FFFFFF; line-height: 1.2; }
-    .lq-sb-sub { font-size: 0.64rem; font-weight: 700; letter-spacing: 0.18em; color: #93C5FD; text-transform: uppercase; margin-top: 2px; }
+    .lq-sb-brand { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 10px 8px 12px 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.16); margin-bottom: 10px; }
+    .lq-sb-title { font-size: 1.2rem; font-weight: 800; letter-spacing: 0.05em; color: #FFFFFF; line-height: 1.2; }
+    .lq-sb-sub { font-size: 0.64rem; font-weight: 700; letter-spacing: 0.18em; color: #93C5FD; text-transform: uppercase; margin-top: 3px; }
 
     /* Sidebar Nav Radio */
     section[data-testid="stSidebar"] [data-testid="stRadio"] > div { gap: 4px; }
@@ -586,8 +555,6 @@ st.markdown(
     /* Top Header & Pills */
     .lq-header { background: #FFFFFF; border: 1px solid var(--border-subtle); border-radius: 16px; padding: 12px 18px; margin-bottom: 10px;
         display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04); }
-    .lq-brand-left { display: flex; align-items: center; gap: 12px; }
-    .lq-hdr-lion { width: 48px; height: 48px; border-radius: 999px; object-fit: cover; border: 2px solid #F59E0B; flex-shrink: 0; }
     .lq-title { font-size: 1.5rem; font-weight: 800; color: #0B1F4B; margin: 0; line-height: 1.15; }
     .lq-subtitle { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.14em; color: #1D4ED8; text-transform: uppercase; margin: 2px 0 0 0; }
     .lq-badges-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -1566,11 +1533,10 @@ NAV_ITEMS = ["Dashboard", "Account & Token", "Scanner & Proxy", "Trade Log", "Re
 
 with st.sidebar:
     st.markdown(
-        f'<div class="lq-sb-brand">'
-        f'<img class="lq-sb-lion" src="{LION_DATA_URI}" alt="🦁 LEO QUANTA"/>'
-        f'<div class="lq-sb-title">🦁 LEO QUANTA ⚡</div>'
-        f'<div class="lq-sb-sub">AUTO-TRADING BOT</div>'
-        f'</div>',
+        '<div class="lq-sb-brand">'
+        '<div class="lq-sb-title">LEO QUANTA ⚡</div>'
+        '<div class="lq-sb-sub">AUTO-TRADING BOT</div>'
+        '</div>',
         unsafe_allow_html=True,
     )
     nav_choice = st.radio(
@@ -1717,12 +1683,9 @@ def format_inr_signed(val: float) -> str:
 st.markdown(
     f"""
     <div class="lq-header">
-        <div class="lq-brand-left">
-            <img class="lq-hdr-lion" src="{LION_DATA_URI}" alt="🦁 LEO QUANTA"/>
-            <div>
-                <p class="lq-title">🦁 LEO QUANTA ⚡</p>
-                <p class="lq-subtitle">LIVE DHANHQ / NSE SCANNER</p>
-            </div>
+        <div>
+            <p class="lq-title">LEO QUANTA ⚡</p>
+            <p class="lq-subtitle">LIVE DHANHQ / NSE SCANNER</p>
         </div>
         <div class="lq-badges-row">
             <span class="lq-pill {mode_color}">🎓 {mode_label}</span>
