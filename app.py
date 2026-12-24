@@ -603,14 +603,25 @@ class Trade:
     exit_time: datetime | None = None
     pnl: float = 0.0
 
-    def row(self) -> dict:
+    def row(self, live_ltp: float | None = None) -> dict:
+        display_pnl = self.pnl
+        if self.status == "OPEN" and live_ltp is not None and live_ltp > 0:
+            display_pnl = (live_ltp - self.entry) * self.qty
         return {
-            "Strike": self.strike, "Type": self.side, "Mode": self.mode,
+            "Strike": self.strike,
+            "Type": self.side,
+            "Mode": self.mode,
             "Entry Time": f"{self.entry_time:%H:%M}",
             "Exit Time": f"{self.exit_time:%H:%M}" if self.exit_time else "-",
-            "Entry": round(self.entry, 2), "SL": round(self.stop, 2), "Target": round(self.target, 2),
-            "Lots": self.lots, "Qty": self.qty, "Status": self.status,
-            "P&L (₹)": round(self.pnl, 2), "Tags": self.tags,
+            "Entry": round(self.entry, 2),
+            "SL": round(self.stop, 2),
+            "Target": round(self.target, 2),
+            "LTP": round(live_ltp, 2) if (live_ltp is not None and live_ltp > 0) else "-",
+            "Lots": self.lots,
+            "Qty": self.qty,
+            "Status": self.status,
+            "P&L (₹)": round(display_pnl, 2),
+            "Tags": self.tags,
         }
 
 
@@ -943,7 +954,7 @@ def request_clock(client_id: str) -> dict:
 
 
 class DhanData:
-    GAP = {"data": 0.22, "quote": 1.05}
+    GAP = {"data": 0.22, "quote": 1.0}
 
     def __init__(self, client_id: str, access_token: str):
         self.api = dhanhq(DhanContext(client_id, access_token))
@@ -972,12 +983,21 @@ class DhanData:
 
     def prices(self, segment: str, ids: list) -> dict:
         self._wait("quote")
-        res = self.api.ticker_data({segment: ids})
+        res = self.api.ticker_data({segment: [int(i) for i in ids]})
         if res.get("status") != "success":
             raise RuntimeError(f"Dhan live price failed: {dhan_error(res)}")
         body = res.get("data") or {}
         quotes = (body.get("data", body) or {}).get(segment) or {}
-        return {int(k): float(v["last_price"]) for k, v in quotes.items() if v.get("last_price")}
+        out: dict[int, float] = {}
+        for k, v in quotes.items():
+            if not isinstance(v, dict):
+                continue
+            raw_ltp = v.get("last_price") if v.get("last_price") is not None else v.get("LTP")
+            if raw_ltp is not None:
+                val = float(raw_ltp)
+                if val > 0:
+                    out[int(k)] = val
+        return out
 
 
 def merge(old, new: Candle) -> Candle:
@@ -1081,18 +1101,24 @@ class DayFeed:
         return max(low - price, price - high, 0.0)
 
     def _update_prices(self):
-        prices = self.data.prices(self.segment, list(self.ids.values()))
+        with self._lock:
+            sec_ids = list(self.ids.values())
+        if not sec_ids:
+            return
+        prices = self.data.prices(self.segment, sec_ids)
         now = now_ist()
         minute = now.replace(second=0, microsecond=0)
         with self._lock:
             for label, security_id in self.ids.items():
-                price = prices.get(security_id)
+                price = prices.get(int(security_id))
                 if price is None:
                     continue
                 self.price[label] = price
                 if MARKET_OPEN <= minute.time() < MARKET_CLOSE:
-                    self.minute[label][minute] = merge(self.minute[label].get(minute),
-                                                       Candle(minute, price, price, price, price))
+                    self.minute[label][minute] = merge(
+                        self.minute[label].get(minute),
+                        Candle(minute, price, price, price, price),
+                    )
             self.updated_at = now
 
     def _update_candles(self, label: str):
@@ -1218,7 +1244,7 @@ class LiveRefreshWorker:
                     queue = sorted(ids_snapshot, key=self.feed._distance)
                     done_minute = minute
                 if live_now and time.monotonic() >= next_quote:
-                    next_quote = time.monotonic() + 1.05
+                    next_quote = time.monotonic() + 1.0
                     self.feed._update_prices()
                 if queue:
                     self.feed._update_candles(queue.pop(0))
@@ -1352,6 +1378,8 @@ def render_trade_log_html(df: pd.DataFrame):
     for _, r in df.iterrows():
         status, opt_type = str(r.get("Status", "")), str(r.get("Type", ""))
         pnl = float(r.get("P&L (₹)", 0))
+        ltp_val = r.get("LTP", "-")
+        ltp_str = f"₹{float(ltp_val):,.2f}" if isinstance(ltp_val, (int, float)) else str(ltp_val)
         row_cls, st_cls = ("row-target", "chip-target") if status == "TARGET HIT" else (("row-sl", "chip-sl") if status == "SL HIT" else ("row-open", "chip-open"))
         type_cls = "chip-ce" if opt_type == "CE" else "chip-pe"
         pnl_cls = "pnl-pos" if pnl > 0 else ("pnl-neg" if pnl < 0 else "pnl-neu")
@@ -1363,14 +1391,15 @@ def render_trade_log_html(df: pd.DataFrame):
             f"<td><span class='chip {type_cls}'>{opt_type}</span></td>"
             f"<td>{r.get('Mode','')}</td><td>{r.get('Entry Time','')}</td><td>{r.get('Exit Time','')}</td>"
             f"<td>₹{float(r.get('Entry',0)):,.2f}</td><td class='val-red'>₹{float(r.get('SL',0)):,.2f}</td>"
-            f"<td class='val-green'>₹{float(r.get('Target',0)):,.2f}</td><td>{int(r.get('Lots',0))}</td>"
-            f"<td>{int(r.get('Qty',0))}</td><td><span class='chip {st_cls}'>{status}</span></td>"
+            f"<td class='val-green'>₹{float(r.get('Target',0)):,.2f}</td><td>{ltp_str}</td>"
+            f"<td>{int(r.get('Lots',0))}</td><td>{int(r.get('Qty',0))}</td>"
+            f"<td><span class='chip {st_cls}'>{status}</span></td>"
             f"<td class='{pnl_cls}'>{pnl_str}</td></tr>"
         )
     st.markdown(
         "<div class='lq-table-wrap'><table class='lq-table'><thead><tr>"
         "<th>Strike</th><th>Opt</th><th>Mode</th><th>Entry Time</th><th>Exit Time</th>"
-        "<th>Entry</th><th>SL</th><th>Target</th><th>Lots</th><th>Qty</th><th>Status</th><th>P&amp;L</th>"
+        "<th>Entry</th><th>SL</th><th>Target</th><th>LTP</th><th>Lots</th><th>Qty</th><th>Status</th><th>P&amp;L</th>"
         "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>",
         unsafe_allow_html=True,
     )
@@ -1494,9 +1523,16 @@ def render_live_clock():
     now = now_ist()
     last_tick = st.session_state.get("last_tick")
     age_txt = f"{max(0, int((now - last_tick).total_seconds()))}s ago" if last_tick else "—"
+    live_pnl = st.session_state.get("live_total_pnl")
+    pnl_pill = ""
+    if live_pnl is not None:
+        p_cls = "green" if float(live_pnl) >= 0 else "red"
+        p_str = f"+₹{float(live_pnl):,.0f}" if float(live_pnl) > 0 else f"-₹{abs(float(live_pnl)):,.0f}" if float(live_pnl) < 0 else "₹0"
+        pnl_pill = f"<span class='lq-pill {p_cls}'>💰 LIVE P&amp;L: {p_str}</span>"
     st.markdown(
         f"<span class='lq-pill blue'>🕒 IST: {now:%H:%M:%S}</span>"
-        f"<span class='lq-pill'>TICK: {age_txt}</span>",
+        f"<span class='lq-pill'>TICK: {age_txt}</span>"
+        f"{pnl_pill}",
         unsafe_allow_html=True,
     )
 
@@ -1538,7 +1574,7 @@ if active_mode == "REAL":
 # =============================================================================
 # 7. DASHBOARD PANEL (Auto-refresh 1s after 09:14 IST only)
 # =============================================================================
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=15, show_spinner=False)
 def fund_limits(client_id, token):
     try:
         data = dhanhq(DhanContext(client_id, token)).get_fund_limits().get("data") or {}
@@ -1547,7 +1583,7 @@ def fund_limits(client_id, token):
         return None
 
 
-@st.cache_data(ttl=10, show_spinner=False)
+@st.cache_data(ttl=5, show_spinner=False)
 def order_book(client_id, token):
     try:
         res = dhanhq(DhanContext(client_id, token)).get_order_list()
@@ -1652,7 +1688,8 @@ def render_dashboard():
     snap = worker.get_snapshot()
     view = snap["view"] or feed.day_view(timeframe)
     day_trades = snap["trades"] if snap["view"] else scan_day(view, rules)
-    live_prices = snap["prices"] or dict(feed.price)
+    with feed._lock:
+        live_prices = {**dict(feed.price), **dict(snap["prices"] or {})}
     last_tick = snap["updated_at"] or feed.updated_at
     st.session_state["last_tick"] = last_tick
 
@@ -1670,11 +1707,19 @@ def render_dashboard():
     if feed.failed:
         st.warning("Some strikes did not load. Press Reload full day. " + "; ".join(feed.failed[:3]))
 
-    trades = pd.DataFrame([t.row() for t in day_trades])
+    trade_rows = []
+    for t in day_trades:
+        ltp = live_prices.get(t.strike)
+        if ltp is None and t.strike in view and view[t.strike][2]:
+            ltp = view[t.strike][2][-1].close
+        trade_rows.append(t.row(live_ltp=ltp))
+
+    trades = pd.DataFrame(trade_rows)
     status_col = trades["Status"] if not trades.empty else pd.Series(dtype=str)
     t_cnt, s_cnt = int((status_col == "TARGET HIT").sum()), int((status_col == "SL HIT").sum())
     o_cnt = int((status_col == "OPEN").sum())
-    net = float(trades.loc[status_col != "OPEN", "P&L (₹)"].sum()) if not trades.empty else 0.0
+    total_pnl = float(trades["P&L (₹)"].sum()) if not trades.empty else 0.0
+    st.session_state["live_total_pnl"] = total_pnl
     win = t_cnt / (t_cnt + s_cnt) * 100 if t_cnt + s_cnt else 0.0
     st.markdown(
         f"""<div class="kpi-grid">
@@ -1682,7 +1727,7 @@ def render_dashboard():
         <div class="kpi-card"><div class="kpi-label">Target Hits</div><div class="kpi-value val-green">{t_cnt}</div></div>
         <div class="kpi-card"><div class="kpi-label">Stop Loss Hits</div><div class="kpi-value val-red">{s_cnt}</div></div>
         <div class="kpi-card"><div class="kpi-label">Open</div><div class="kpi-value val-yellow">{o_cnt}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Closed P&amp;L</div><div class="kpi-value {'val-green' if net >= 0 else 'val-red'}">₹{net:,.0f}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Total P&amp;L (Live)</div><div class="kpi-value {'val-green' if total_pnl >= 0 else 'val-red'}">₹{total_pnl:,.0f}</div></div>
         <div class="kpi-card"><div class="kpi-label">Win Rate</div><div class="kpi-value val-purple">{win:.1f}%</div></div>
         </div>""",
         unsafe_allow_html=True,
@@ -1708,7 +1753,8 @@ def render_dashboard():
         own = run_strike(bars, prev, rules, pick, side, unfinished)
         st.caption(f"All signals of {pick}, expiry {feed.expiry:%d %b %Y}.")
         if own:
-            render_trade_log_html(pd.DataFrame([t.row() for t in own]))
+            own_ltp = live_prices.get(pick, bars[-1].close if bars else None)
+            render_trade_log_html(pd.DataFrame([t.row(live_ltp=own_ltp) for t in own]))
         else:
             st.info("No entry on this strike.")
         st.caption("Levels: " + "  •  ".join(f"{name} {value:.2f}" for name, value in levels(*prev).items()))
