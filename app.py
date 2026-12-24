@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -589,7 +590,7 @@ st.markdown(
     .cap-label { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #475569; }
     .cap-value { font-size: 1.36rem; font-weight: 800; font-family: 'JetBrains Mono', monospace; margin-top: 2px; line-height: 1.15; }
 
-    /* Soft Pastel KPI Row (5 cards — reduced color intensity) */
+    /* Soft Pastel KPI Row (5 cards) */
     .kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
     @media (max-width: 1100px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     .kpi-tile { border-radius: 14px; padding: 13px 15px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
@@ -904,7 +905,7 @@ def scan_day(strikes: dict, rules: Rules) -> list:
 
 
 # =============================================================================
-# 2. DHAN DATA + REAL ORDER EXECUTION VIA TRUEIP IPV6 PROXY
+# 2. DHAN DATA + FAST PARALLEL LOADER + REAL ORDER EXECUTION
 # =============================================================================
 SCRIP_URL = "https://images.dhan.co/api-data/api-scrip-master.csv"
 MARKET_OPEN, MARKET_CLOSE = dtime(9, 15), dtime(15, 30)
@@ -917,7 +918,7 @@ INDEXES = {
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_contracts(index: str) -> pd.DataFrame:
-    response = requests.get(SCRIP_URL, timeout=90)
+    response = requests.get(SCRIP_URL, timeout=60)
     response.raise_for_status()
     wanted = ["SEM_EXM_EXCH_ID", "SEM_SMST_SECURITY_ID", "SEM_INSTRUMENT_NAME", "SEM_TRADING_SYMBOL",
               "SEM_CUSTOM_SYMBOL", "SEM_LOT_UNITS", "SEM_EXPIRY_DATE", "SEM_STRIKE_PRICE", "SEM_OPTION_TYPE"]
@@ -973,7 +974,7 @@ def _post_dhan_order(url: str, payload: dict, token: str, proxy_url: str) -> dic
         "access-token": token,
     }
     proxies = {"http": proxy_url, "https": proxy_url}
-    resp = requests.post(url, json=payload, headers=headers, proxies=proxies, timeout=15)
+    resp = requests.post(url, json=payload, headers=headers, proxies=proxies, timeout=12)
     try:
         data = resp.json()
     except Exception:
@@ -1044,7 +1045,8 @@ def request_clock(client_id: str) -> dict:
 
 
 class DhanData:
-    GAP = {"data": 0.22, "quote": 1.0}
+    # DhanHQ Data API allows up to 5 req/sec (~0.20s spacing) and Quote API 1 req/sec
+    GAP = {"data": 0.20, "quote": 1.0}
 
     def __init__(self, client_id: str, access_token: str):
         self.api = dhanhq(DhanContext(client_id, access_token))
@@ -1058,17 +1060,17 @@ class DhanData:
 
     def candles(self, security_id, segment: str, instrument: str, first: date, last: date) -> list:
         error = ""
-        for attempt in range(3):
+        for attempt in range(2):
             self._wait("data")
             res = self.api.intraday_minute_data(str(security_id), segment, instrument,
                                                 first.isoformat(), (last + timedelta(days=1)).isoformat())
             if res.get("status") == "success":
                 return parse_candles(res.get("data"), last)
             error = dhan_error(res)
-            if "DH-901" in error or "DH-902" in error:
+            if any(code in error for code in ("DH-901", "DH-902", "807")):
                 break
-            if attempt < 2:
-                time.sleep(attempt + 1)
+            if attempt < 1:
+                time.sleep(0.4)
         raise RuntimeError(f"Dhan candle data failed: {error}")
 
     def prices(self, segment: str, ids: list) -> dict:
@@ -1136,9 +1138,15 @@ class DayFeed:
         self._last_read = time.monotonic()
         self._range = (0.0, float("inf"))
 
+    def _fetch_one_strike(self, row, since: date, asked: datetime):
+        label = f"{int(row.strike)} {row.side}"
+        bars = self.data.candles(row.id, self.segment, "OPTIDX", since, self.day)
+        prev, today = split_days(bars, self.day)
+        return label, int(row.id), row.side, prev, today, asked.replace(second=0, microsecond=0)
+
     def load(self, contracts: pd.DataFrame):
         info = INDEXES[self.index]
-        since = self.day - timedelta(days=10)
+        since = self.day - timedelta(days=7)
         spot = [c for c in self.data.candles(info["id"], "IDX_I", "INDEX", since, self.day) if c.time.date() == self.day]
         if not spot:
             raise RuntimeError(f"No {self.index} candles for {self.day:%d %b %Y} yet. It may be a market holiday.")
@@ -1154,25 +1162,28 @@ class DayFeed:
             raise RuntimeError(f"No {self.index} strikes near {atm} for expiry {self.expiry:%d %b %Y}.")
         self.lot_size = int(near["lot"].iloc[0])
 
-        errors_in_a_row = 0
-        for row in near.sort_values(["strike", "side"]).itertuples():
-            label = f"{int(row.strike)} {row.side}"
-            asked = now_ist()
-            try:
-                bars = self.data.candles(row.id, self.segment, "OPTIDX", since, self.day)
-                errors_in_a_row = 0
-            except Exception as e:
-                errors_in_a_row += 1
-                if errors_in_a_row == 3:
-                    raise
-                self.failed.append(f"{label}: {e}")
-                continue
-            prev, today = split_days(bars, self.day)
-            self.ids[label], self.sides[label], self.prev[label] = int(row.id), row.side, prev
-            self.minute[label] = {c.time: c for c in today}
-            self.final_to[label] = asked.replace(second=0, microsecond=0)
-            if today:
-                self.price[label] = today[-1].close
+        rows = list(near.sort_values(["strike", "side"]).itertuples())
+        asked = now_ist()
+        fatal_err = None
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = {pool.submit(self._fetch_one_strike, r, since, asked): f"{int(r.strike)} {r.side}" for r in rows}
+            for fut in as_completed(futures):
+                label = futures[fut]
+                try:
+                    lbl, sid, side, prev, today, f_to = fut.result()
+                    self.ids[lbl], self.sides[lbl], self.prev[lbl] = sid, side, prev
+                    self.minute[lbl] = {c.time: c for c in today}
+                    self.final_to[lbl] = f_to
+                    if today:
+                        self.price[lbl] = today[-1].close
+                except Exception as e:
+                    err_txt = str(e)
+                    if is_token_error_text(err_txt):
+                        fatal_err = e
+                    self.failed.append(f"{label}: {e}")
+
+        if fatal_err is not None and not any(self.minute.values()):
+            raise fatal_err
         if not any(self.minute.values()):
             raise RuntimeError("Dhan returned no option candles for this date.")
         self.updated_at = now_ist()
@@ -1247,7 +1258,7 @@ class DayFeed:
 
 
 class LiveRefreshWorker:
-    """Runs silently every second in a background thread so UI never flashes."""
+    """Runs silently in a background thread during live market hours."""
 
     def __init__(
         self,
@@ -1328,7 +1339,7 @@ class LiveRefreshWorker:
                     self._stop.wait(1.0)
                     continue
 
-                if live_now and minute != done_minute and now.second >= 5:
+                if live_now and minute != done_minute and now.second >= 3:
                     with self.feed._lock:
                         ids_snapshot = list(self.feed.ids.keys())
                     queue = sorted(ids_snapshot, key=self.feed._distance)
@@ -1359,7 +1370,7 @@ class LiveRefreshWorker:
             except Exception as e:
                 with self._lock:
                     self.snapshot["error"] = str(e)
-            self._stop.wait(1.0)
+            self._stop.wait(1.0 if live_now else 5.0)
 
     def _dispatch_real_orders(self, trades: list, proxy_url: str, use_super_order: bool, max_daily: int = MAX_TRADES_PER_DAY):
         day_str = self.scan_date.isoformat()
@@ -1527,6 +1538,13 @@ def drop_feed():
     feed = st.session_state.pop("feed", None)
     if feed:
         feed.stop()
+    st.session_state.pop("feed_signature", None)
+    st.session_state.pop("worker_signature", None)
+
+
+def on_scan_param_change():
+    st.session_state.pop("scan_failed", None)
+    drop_feed()
 
 
 NAV_ITEMS = ["Dashboard", "Account & Token", "Scanner & Proxy", "Trade Log", "Reports", "Settings"]
@@ -1559,11 +1577,10 @@ with st.sidebar:
     tok_info = get_token_expiry_info(dhan_access_token)
 
     st.markdown('<div class="lq-sb-setup-hdr">⚙️ Scan Setup</div>', unsafe_allow_html=True)
-    index_choice = st.selectbox("Index", ["NIFTY", "SENSEX"], key="sb_index")
-    scan_date = st.date_input("Scan Date", value=now_ist().date(), key="sb_scan_date")
+    index_choice = st.selectbox("Index", ["NIFTY", "SENSEX"], key="sb_index", on_change=on_scan_param_change)
+    scan_date = st.date_input("Scan Date", value=now_ist().date(), key="sb_scan_date", on_change=on_scan_param_change)
     try:
-        with st.spinner("Loading expiry list..."):
-            expiries = expiries_from(load_contracts(index_choice), scan_date)
+        expiries = expiries_from(load_contracts(index_choice), scan_date)
     except Exception as e:
         expiries = []
         st.caption(f"Expiry list did not load: {e}")
@@ -1572,18 +1589,19 @@ with st.sidebar:
         expiry_choice = st.selectbox(
             "Expiry", expiries,
             index=expiries.index(default_expiry(expiries, scan_date)),
-            format_func=lambda d: f"{d:%d %b %Y}", key=f"expiry_{index_choice}_{scan_date}",
+            format_func=lambda d: f"{d:%d %b %Y}",
+            key=f"expiry_{index_choice}_{scan_date}",
+            on_change=on_scan_param_change,
         )
     timeframe = st.selectbox("Candle (min)", [1, 2, 3, 5], index=0, key="sb_tf")
     run_scanner_clicked = st.button("▶  Run Scanner", key="lq_run_scanner", width="stretch")
     if run_scanner_clicked:
-        st.session_state.pop("scan_failed", None)
-        drop_feed()
+        on_scan_param_change()
 
     with st.expander("🎯 Price Range & TrueIP Proxy", expanded=(nav_choice == "Scanner & Proxy")):
         price_min = st.number_input("Min option price (₹)", value=110, step=10)
         price_max = st.number_input("Max option price (₹)", value=210, step=10)
-        each_side = st.slider("Strikes searched each side", 6, 20, 12)
+        each_side = st.slider("Strikes searched each side", 6, 20, 12, on_change=on_scan_param_change)
         proxy_in = st.text_input(
             "TrueIP Proxy URL (IPv6)",
             value=st.session_state["trueip_proxy_url"],
@@ -1699,11 +1717,11 @@ st.markdown(
 )
 
 
-@st.fragment(run_every=1 if is_after_914_today() else None)
+@st.fragment(run_every=1 if is_live() else None)
 def render_status_bar():
     now = now_ist()
     last_tick = st.session_state.get("last_tick")
-    age_txt = f"{max(0, int((now - last_tick).total_seconds()))}s ago" if last_tick else "1s ago"
+    age_txt = f"{max(0, int((now - last_tick).total_seconds()))}s ago" if last_tick else ("LIVE" if is_live() else "STATIC")
     total_pnl = float(st.session_state.get("single_source_pnl", 0.0))
     pnl_pill_cls = "green" if total_pnl >= 0 else "pink"
     st.markdown(
@@ -1737,9 +1755,9 @@ if active_mode == "REAL":
 
 
 # =============================================================================
-# 7. DASHBOARD PANEL (Auto-refresh 1s after 09:14 IST only)
+# 7. DASHBOARD PANEL (Instant date updates + 1s live refresh during market hours)
 # =============================================================================
-@st.fragment(run_every=1 if is_after_914_today() else None)
+@st.fragment(run_every=1 if is_live() else None)
 def render_dashboard():
     funds = fund_limits(dhan_client_id, dhan_access_token) or (0.0, 0.0, 0.0)
     total_pnl = float(st.session_state.get("single_source_pnl", 0.0))
@@ -1772,11 +1790,11 @@ def render_dashboard():
 
     if feed is None or st.session_state.get("feed_signature") != signature:
         failed = st.session_state.get("scan_failed")
-        if failed and failed[0] == signature and time.time() - failed[1] < 15:
+        if failed and failed[0] == signature and time.time() - failed[1] < 10:
             st.error(failed[2] + " Retrying shortly.")
             return
         try:
-            with st.spinner("Loading the day's candles for CE and PE strikes..."):
+            with st.spinner("Fast-loading candles across CE and PE strikes..."):
                 drop_feed()
                 feed = DayFeed(DhanData(dhan_client_id, dhan_access_token), index_choice, scan_date, each_side, expiry_choice)
                 feed.load(load_contracts(index_choice))
@@ -1802,35 +1820,45 @@ def render_dashboard():
     }
 
     worker = st.session_state.get("worker")
-    if worker is None or st.session_state.get("worker_signature") != signature:
+    if live:
+        if worker is None or st.session_state.get("worker_signature") != signature:
+            if worker:
+                worker.stop()
+            worker = LiveRefreshWorker(
+                feed=feed,
+                scan_fn=scan_day,
+                get_cfg=lambda c=current_cfg: c,
+                client_id=dhan_client_id,
+                access_token=dhan_access_token,
+                scan_date=scan_date,
+            )
+            worker.update_config(current_cfg)
+            worker.start()
+            st.session_state["worker"] = worker
+            st.session_state["worker_signature"] = signature
+        else:
+            worker.update_config(current_cfg)
+            if not worker.is_alive():
+                worker.start()
+        snap = worker.get_snapshot()
+        view = snap["view"] or feed.day_view(timeframe)
+        day_trades = snap["trades"] if snap["view"] else scan_day(view, rules)
+        with feed._lock:
+            live_prices = {**dict(feed.price), **dict(snap["prices"] or {})}
+        last_tick = snap["updated_at"] or feed.updated_at
+    else:
         if worker:
             worker.stop()
-        worker = LiveRefreshWorker(
-            feed=feed,
-            scan_fn=scan_day,
-            get_cfg=lambda c=current_cfg: c,
-            client_id=dhan_client_id,
-            access_token=dhan_access_token,
-            scan_date=scan_date,
-        )
-        worker.update_config(current_cfg)
-        worker.start()
-        st.session_state["worker"] = worker
-        st.session_state["worker_signature"] = signature
-    else:
-        worker.update_config(current_cfg)
-        if not worker.is_alive():
-            worker.start()
+        view = feed.day_view(timeframe)
+        day_trades = scan_day(view, rules)
+        with feed._lock:
+            live_prices = dict(feed.price)
+        last_tick = feed.updated_at
+        snap = {"error": "", "order_events": []}
 
-    snap = worker.get_snapshot()
-    view = snap["view"] or feed.day_view(timeframe)
-    day_trades = snap["trades"] if snap["view"] else scan_day(view, rules)
-    with feed._lock:
-        live_prices = {**dict(feed.price), **dict(snap["prices"] or {})}
-    last_tick = snap["updated_at"] or feed.updated_at
     st.session_state["last_tick"] = last_tick
 
-    if snap["error"]:
+    if snap.get("error"):
         if is_token_error_text(snap["error"]):
             st.error(f"⏰ Dhan Token Expired / Invalid: {snap['error']}")
         else:
@@ -1866,9 +1894,9 @@ def render_dashboard():
 
     log_title = "PAPER TRADE LOG" if active_mode == "PAPER" else "SIGNAL / REAL TRADE LOG"
     log_title += f" - {timeframe}-MIN CANDLES - {feed.expiry:%d %b} EXPIRY"
-    auto_tag = "auto-refresh 1s ON (after 09:14)" if is_after_914_today() else "auto-refresh OFF (before 09:14)"
-    age_txt = f" ({max(0, int((now_ist() - last_tick).total_seconds()))}s ago)" if last_tick else ""
-    day_state = f"LIVE • last tick {last_tick:%H:%M:%S}{age_txt}" if (live and last_tick) else "PAST / CLOSED DAY"
+    auto_tag = "auto-refresh 1s ON (live market)" if live else "auto-refresh OFF (settled day)"
+    age_txt = f" ({max(0, int((now_ist() - last_tick).total_seconds()))}s ago)" if (live and last_tick) else ""
+    day_state = f"LIVE • last tick {last_tick:%H:%M:%S}{age_txt}" if (live and last_tick) else f"SCAN DATE {scan_date:%d %b %Y} • SETTLED"
     meta_text = f"{day_state} • {auto_tag} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles • Max {rules.max_trades_per_day}/day"
 
     st.markdown('<div class="lq-log-shell">', unsafe_allow_html=True)
@@ -1883,8 +1911,7 @@ def render_dashboard():
         )
     with btn_col:
         if st.button("↻", key="lq_sync_refresh", help="Reload full day / Sync UI"):
-            st.session_state.pop("scan_failed", None)
-            drop_feed()
+            on_scan_param_change()
             st.rerun()
 
     if trades.empty:
@@ -1893,7 +1920,7 @@ def render_dashboard():
         render_trade_log_html(trades)
     st.markdown("</div>", unsafe_allow_html=True)
 
-    if snap["order_events"]:
+    if snap.get("order_events"):
         st.markdown('<div class="lq-section-header"><span class="lq-section-title">📡 Backend Order Dispatch Log</span></div>', unsafe_allow_html=True)
         for ev in snap["order_events"]:
             st.code(ev, language=None)
