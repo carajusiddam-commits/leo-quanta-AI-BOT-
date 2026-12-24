@@ -51,10 +51,15 @@ class LiveRefreshWorker:
         }
 
     def start(self):
-        if self._thread is None or not self._thread.is_alive():
-            self._stop.clear()
-            self._thread = threading.Thread(target=self._run, daemon=True)
-            self._thread.start()
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._stop.clear()
+                self._thread = threading.Thread(target=self._run, daemon=True)
+                self._thread.start()
+
+    def is_alive(self) -> bool:
+        with self._lock:
+            return self._thread is not None and self._thread.is_alive()
 
     def stop(self):
         self._stop.set()
@@ -67,7 +72,7 @@ class LiveRefreshWorker:
                 "prices": dict(self.snapshot["prices"]),
                 "updated_at": self.snapshot["updated_at"],
                 "error": self.snapshot["error"],
-                "order_events": list(self.order_events[-20:]),
+                "order_events": list(self.order_events[-30:]),
             }
 
     def _is_market_live(self) -> bool:
@@ -84,18 +89,21 @@ class LiveRefreshWorker:
         next_quote = 0.0
 
         while not self._stop.is_set():
-            cfg = self.get_runtime_cfg()
             now = now_ist()
             minute = now.replace(second=0, microsecond=0)
             live_now = self._is_market_live()
 
             try:
+                cfg = self.get_runtime_cfg()
+
                 # 1. Refresh official 1-min candles at the start of every new minute
                 if live_now and minute != done_minute and now.second >= 5:
-                    queue = sorted(self.feed.ids, key=self.feed._distance)
+                    with self.feed._lock:
+                        ids_snapshot = list(self.feed.ids.keys())
+                    queue = sorted(ids_snapshot, key=self.feed._distance)
                     done_minute = minute
 
-                # 2. Refresh live LTP every 1 second
+                # 2. Refresh live LTP every ~1 second
                 if live_now and time.monotonic() >= next_quote:
                     next_quote = time.monotonic() + 1.05
                     self.feed._update_prices()
@@ -110,8 +118,12 @@ class LiveRefreshWorker:
                 trades = self.scan_fn(view, rules)
 
                 # 5. Fire real orders via TrueIP proxy if REAL mode is ON
-                if cfg["real_trade_on"] and live_now:
-                    self._dispatch_real_orders(trades, cfg["proxy_url"], cfg["use_super_order"])
+                if cfg.get("real_trade_on") and live_now:
+                    self._dispatch_real_orders(
+                        trades,
+                        (cfg.get("proxy_url") or "").strip(),
+                        bool(cfg.get("use_super_order", True)),
+                    )
 
                 with self._lock:
                     self.snapshot["trades"] = trades
@@ -124,18 +136,35 @@ class LiveRefreshWorker:
                 with self._lock:
                     self.snapshot["error"] = str(e)
 
-            # Silent 1-second backend sleep (does not refresh the browser UI)
             self._stop.wait(1.0)
 
     def _dispatch_real_orders(self, trades: list, proxy_url: str, use_super_order: bool):
         for t in trades:
             order_key = (self.scan_date.isoformat(), t.strike, f"{t.entry_time:%H:%M}")
-            if t.status != "OPEN" or order_key in self.placed_real_keys:
+            if t.status != "OPEN":
                 continue
+            with self._lock:
+                already_handled = order_key in self.placed_real_keys
+            if already_handled:
+                continue
+
             sec_id = self.feed.ids.get(t.strike)
             if not sec_id:
+                with self._lock:
+                    self.order_events.append(
+                        f"{now_ist():%H:%M:%S} SKIPPED: {t.strike} — missing security_id"
+                    )
                 continue
+
+            if not proxy_url:
+                with self._lock:
+                    self.order_events.append(
+                        f"{now_ist():%H:%M:%S} BLOCKED: {t.strike} — TrueIP proxy URL is empty"
+                    )
+                continue
+
             try:
+                corr_id = f"LQ_{t.strike.replace(' ', '')}_{t.entry_time:%H%M}"
                 res = place_real_buy(
                     client_id=self.client_id,
                     token=self.access_token,
@@ -147,15 +176,20 @@ class LiveRefreshWorker:
                     target_price=t.target,
                     proxy_url=proxy_url,
                     use_super_order=use_super_order,
+                    correlation_id=corr_id,
                 )
-                self.placed_real_keys.add(order_key)
                 if isinstance(res, dict) and (res.get("orderId") or res.get("status") == "success"):
-                    msg = f"{now_ist():%H:%M:%S} SENT: {t.strike} x {t.qty} @ ₹{t.entry:.2f}"
+                    with self._lock:
+                        self.placed_real_keys.add(order_key)
+                    oid = res.get("orderId", "OK")
+                    msg = f"{now_ist():%H:%M:%S} SENT: {t.strike} x {t.qty} @ ₹{t.entry:.2f} | ID: {oid}"
                 else:
+                    with self._lock:
+                        self.placed_real_keys.add(order_key)
                     msg = f"{now_ist():%H:%M:%S} REJECTED: {t.strike} — {dhan_error(res)}"
             except Exception as e:
-                self.placed_real_keys.add(order_key)
-                msg = f"{now_ist():%H:%M:%S} ERROR: {t.strike} — {e}"
+                # Do not add order_key on transient/proxy exceptions so it can retry
+                msg = f"{now_ist():%H:%M:%S} ERROR (retry): {t.strike} — {e}"
 
             with self._lock:
                 self.order_events.append(msg)
