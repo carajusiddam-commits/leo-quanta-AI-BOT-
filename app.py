@@ -44,8 +44,6 @@ MAX_TRADES_PER_DAY = 10
 MAX_CONSECUTIVE_SAME_SIDE = 5
 DEFAULT_TRAIL_TRIGGER_PROFIT = 7500.0
 DEFAULT_TRAIL_LOCK_PROFIT = 1500.0
-DEFAULT_FAST_SL_PROFIT_GATE = 1000.0
-DEFAULT_FAST_SL_MAX_LOSS = 1000.0
 
 AUTH_CSS = """
 <style>
@@ -668,7 +666,6 @@ st.markdown(
     table.lq-table td { padding: 9px 11px; border-bottom: 1px solid #E2E8F0; color: #0F172A; white-space: nowrap; }
     table.lq-table tbody tr.row-target { background: #ECFDF5; }
     table.lq-table tbody tr.row-trail { background: #EFF6FF; }
-    table.lq-table tbody tr.row-fastsl { background: #FFF7ED; }
     table.lq-table tbody tr.row-sl { background: #FEF2F2; }
     table.lq-table tbody tr.row-open { background: #FFFBEB; }
     .chip { display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; }
@@ -676,10 +673,8 @@ st.markdown(
     .chip-pe { background: #FEE2E2; color: #B91C1C; border: 1px solid #FCA5A5; }
     .chip-mc { background: #DBEAFE; color: #1D4ED8; border: 1px solid #93C5FD; margin-left: 4px; }
     .chip-tr { background: #E0E7FF; color: #3730A3; border: 1px solid #A5B4FC; margin-left: 4px; }
-    .chip-fs { background: #FFEDD5; color: #9A3412; border: 1px solid #FDBA74; margin-left: 4px; }
     .chip-target { background: #DCFCE7; color: #047857; border: 1px solid #6EE7B7; }
     .chip-trail { background: #DBEAFE; color: #1E40AF; border: 1px solid #93C5FD; }
-    .chip-fastsl { background: #FFEDD5; color: #9A3412; border: 1px solid #FDBA74; }
     .chip-sl { background: #FEE2E2; color: #B91C1C; border: 1px solid #FCA5A5; }
     .chip-open { background: #FEF3C7; color: #B45309; border: 1px solid #FCD34D; }
     .pnl-pos { color: #047857; font-weight: 800; } .pnl-neg { color: #DC2626; font-weight: 800; } .pnl-neu { color: #64748B; }
@@ -712,9 +707,6 @@ class Rules:
     use_trailing_profit_lock: bool = True
     trail_trigger_profit: float = DEFAULT_TRAIL_TRIGGER_PROFIT
     trail_lock_profit: float = DEFAULT_TRAIL_LOCK_PROFIT
-    use_touch_fall_fast_sl: bool = True
-    fast_sl_profit_gate: float = DEFAULT_FAST_SL_PROFIT_GATE
-    fast_sl_max_loss: float = DEFAULT_FAST_SL_MAX_LOSS
     big_915_min_range_pct: float = 5.0
     max_sl_pts_100_to_200: float = 15.0
     max_sl_pts_200_to_400: float = 20.0
@@ -862,8 +854,6 @@ def run_strike(candles: list, prev_day: tuple, rules: Rules, strike: str = "", s
                 peak = 0.0
                 cooldown_left = rules.cooldown_candles
             else:
-                peak_profit = max(0.0, (peak - trade.entry) * trade.qty)
-
                 # Trailing Profit Lock: once unrealized profit hits trail_trigger_profit (default ₹7,500),
                 # lock SL at entry + (trail_lock_profit / qty) (default +₹1,500 profit) and never lower SL again.
                 if rules.use_trailing_profit_lock and trade.qty > 0:
@@ -875,42 +865,15 @@ def run_strike(candles: list, prev_day: tuple, rules: Rules, strike: str = "", s
                             trade.trail_locked = True
                             trade.tags = _append_tag(trade.tags, f"TRAIL ₹{int(round(rules.trail_lock_profit))}")
 
-                # Touch & Fall-Down Fast SL: if entry triggered and profit hasn't reached
-                # fast_sl_profit_gate (default ₹1,000) before falling down, exit immediately at
-                # fast_sl_max_loss (default ₹1,000 loss cap) to save remaining SL loss.
-                effective_sl = trade.stop
-                fast_sl_triggered = False
-                if (
-                    not trade.trail_locked
-                    and rules.use_touch_fall_fast_sl
-                    and trade.qty > 0
-                    and peak_profit < rules.fast_sl_profit_gate - EPS
-                ):
-                    fast_sl_price = min(
-                        trade.entry - rules.mintick,
-                        max(trade.stop, trade.entry - (rules.fast_sl_max_loss / trade.qty)),
-                    )
-                    if fast_sl_price > effective_sl + EPS:
-                        effective_sl = fast_sl_price
-                        fast_sl_triggered = True
-
-                if c.low <= effective_sl + EPS:
+                if c.low <= trade.stop + EPS:
                     if trade.trail_locked:
+                        # Protected exit at locked profit level (never drops back to loss)
                         trade.status = "TRAIL LOCK HIT"
                         trade.exit_time = c.time
                         trade.pnl = (trade.stop - trade.entry) * trade.qty
                         trade = None
                         peak = 0.0
                         cooldown_left = rules.cooldown_candles
-                    elif fast_sl_triggered:
-                        trade.stop = effective_sl
-                        trade.status = "FAST SL HIT"
-                        trade.exit_time = c.time
-                        trade.pnl = (effective_sl - trade.entry) * trade.qty
-                        trade.tags = _append_tag(trade.tags, f"FAST SL ₹{int(round(rules.fast_sl_max_loss))}")
-                        trade = None
-                        peak = 0.0
-                        cooldown_left = 0
                     else:
                         move_pct = (peak - trade.entry) / trade.entry * 100.0
                         weak_hidden = rules.auto_hide_weak_entry and (move_pct < rules.weak_move_pct - EPS)
@@ -1633,8 +1596,6 @@ def render_trade_log_html(df: pd.DataFrame):
             row_cls, st_cls = "row-target", "chip-target"
         elif status == "TRAIL LOCK HIT":
             row_cls, st_cls = "row-trail", "chip-trail"
-        elif status == "FAST SL HIT":
-            row_cls, st_cls = "row-fastsl", "chip-fastsl"
         elif status == "SL HIT":
             row_cls, st_cls = "row-sl", "chip-sl"
         else:
@@ -1647,8 +1608,6 @@ def render_trade_log_html(df: pd.DataFrame):
         for part in [p.strip() for p in tags_str.split(",") if p.strip()]:
             if part == "MONEY CANDLE":
                 tag_badges += f"<span class='chip chip-mc'>{escape(part)}</span>"
-            elif part.startswith("FAST SL"):
-                tag_badges += f"<span class='chip chip-fs'>{escape(part)}</span>"
             else:
                 tag_badges += f"<span class='chip chip-tr'>{escape(part)}</span>"
         rows.append(
@@ -1793,19 +1752,6 @@ with st.sidebar:
         max_wait_candles = st.number_input("Max Candles After Lower Candle", min_value=1, max_value=30, value=12)
         sl_pct_below_entry = st.number_input("SL % Below Entry", min_value=0.1, max_value=90.0, value=10.0, step=0.5)
         use_sl_pct_below_entry = st.checkbox("Use SL % Below Entry (Off = Lower Candle Low)", value=True)
-        use_touch_fall_fast_sl = st.checkbox("Touch & Fall-Down Fast SL (Before ₹1,000 Profit)", value=True)
-        fast_sl_profit_gate = st.number_input(
-            "Fast SL Profit Gate (₹, Below = Touch/Fall)",
-            min_value=100.0,
-            value=DEFAULT_FAST_SL_PROFIT_GATE,
-            step=250.0,
-        )
-        fast_sl_max_loss = st.number_input(
-            "Fast SL Loss Cap (₹)",
-            min_value=100.0,
-            value=DEFAULT_FAST_SL_MAX_LOSS,
-            step=250.0,
-        )
         use_trailing_profit_lock = st.checkbox("Trailing Profit Lock (SL -> Min Profit)", value=True)
         trail_trigger_profit = st.number_input(
             "Trail Trigger Profit (₹)",
@@ -1863,7 +1809,7 @@ with st.sidebar:
             <path d="M0,42 C85,22 175,58 280,30 L280,56 L0,56 Z" fill="#38BDF8" fill-opacity="0.65"/>
           </svg>
         </div>
-        <div class="lq-sb-ver">v2.8.0 &nbsp;|&nbsp; Trading Terminal</div>
+        <div class="lq-sb-ver">v2.7.0 &nbsp;|&nbsp; Trading Terminal</div>
         """,
         unsafe_allow_html=True,
     )
@@ -1878,9 +1824,6 @@ rule_values = dict(
     use_trailing_profit_lock=use_trailing_profit_lock,
     trail_trigger_profit=trail_trigger_profit,
     trail_lock_profit=trail_lock_profit,
-    use_touch_fall_fast_sl=use_touch_fall_fast_sl,
-    fast_sl_profit_gate=fast_sl_profit_gate,
-    fast_sl_max_loss=fast_sl_max_loss,
     big_915_min_range_pct=big_915_min_range_pct,
     max_sl_pts_100_to_200=max_sl_pts_100_to_200,
     max_sl_pts_200_to_400=max_sl_pts_200_to_400,
@@ -2103,7 +2046,7 @@ def render_dashboard():
     trades = pd.DataFrame(trade_rows)
     status_col = trades["Status"] if not trades.empty else pd.Series(dtype=str)
     t_cnt = int(status_col.isin(["TARGET HIT", "TRAIL LOCK HIT"]).sum())
-    s_cnt = int(status_col.isin(["SL HIT", "FAST SL HIT"]).sum())
+    s_cnt = int((status_col == "SL HIT").sum())
     o_cnt = int((status_col == "OPEN").sum())
     computed_total_pnl = float(trades["P&L (₹)"].sum()) if not trades.empty else 0.0
     st.session_state["single_source_pnl"] = computed_total_pnl
@@ -2126,9 +2069,8 @@ def render_dashboard():
     auto_tag = f"auto-refresh {iv}s ON (live market)" if (live and iv) else (f"auto-refresh {iv}s ON (always active)" if iv else "auto-refresh OFF")
     age_txt = f" ({max(0, int((now_ist() - last_tick).total_seconds()))}s ago)" if (iv and last_tick) else ""
     day_state = f"LIVE • last tick {last_tick:%H:%M:%S}{age_txt}" if (live and last_tick) else f"SCAN DATE {scan_date:%d %b %Y} • TICK {last_tick:%H:%M:%S}{age_txt}"
-    fast_meta = f"FastSL <₹{int(rules.fast_sl_profit_gate)}->₹{int(rules.fast_sl_max_loss)}" if rules.use_touch_fall_fast_sl else "FastSL OFF"
     trail_meta = f"Trail ₹{int(rules.trail_trigger_profit)}->+₹{int(rules.trail_lock_profit)}" if rules.use_trailing_profit_lock else "Trail OFF"
-    meta_text = f"{day_state} • {auto_tag} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles • {fast_meta} • {trail_meta} • Max {rules.max_trades_per_day}/day"
+    meta_text = f"{day_state} • {auto_tag} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles • {trail_meta} • Max {rules.max_trades_per_day}/day"
 
     st.markdown('<div class="lq-log-shell">', unsafe_allow_html=True)
     hdr_col, btn_col = st.columns([6.5, 0.6])
@@ -2183,7 +2125,7 @@ def render_dashboard():
                 "Last Price (₹)": live_prices.get(label, bars[-1].close),
                 "Entries": len(mine),
                 "Target Hit": int(mine["Status"].isin(["TARGET HIT", "TRAIL LOCK HIT"]).sum()) if len(mine) else 0,
-                "SL Hit": int(mine["Status"].isin(["SL HIT", "FAST SL HIT"]).sum()) if len(mine) else 0,
+                "SL Hit": int((mine["Status"] == "SL HIT").sum()) if len(mine) else 0,
                 "Net P&L (₹)": float(mine["P&L (₹)"].sum()) if len(mine) else 0.0,
             })
         st.markdown(f'<div class="lq-section-header"><span class="lq-section-title">🎯 Strikes that traded in ₹{price_min}-{price_max} (CE + PE)</span></div>', unsafe_allow_html=True)
