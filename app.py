@@ -44,6 +44,8 @@ MAX_TRADES_PER_DAY = 10
 MAX_CONSECUTIVE_SAME_SIDE = 5
 DEFAULT_TRAIL_TRIGGER_PROFIT = 7500.0
 DEFAULT_TRAIL_LOCK_PROFIT = 1500.0
+DEFAULT_FAST_SL_PROFIT_GATE = 1000.0
+DEFAULT_FAST_SL_MAX_LOSS = 1000.0
 
 AUTH_CSS = """
 <style>
@@ -485,7 +487,7 @@ def login_gate():
 login_gate()
 
 # =============================================================================
-# 0. LEO QUANTA TERMINAL THEME (Image-1 Sidebar + Soft Muted Terminal Cards)
+# 0. LEO QUANTA TERMINAL THEME (Refined Pro Sidebar + Clean Terminal Cards)
 # =============================================================================
 st.markdown(
     """
@@ -498,64 +500,94 @@ st.markdown(
     header[data-testid="stHeader"] { background: transparent !important; border-bottom: none !important; height: 1.6rem !important; }
     .block-container { padding-top: 0.75rem; padding-bottom: 2rem; max-width: 100%; }
 
-    /* Image-1 Deep Navy Sidebar */
+    /* Professional Deep Navy Sidebar */
     section[data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #041536 0%, #051D4A 52%, #03112B 100%) !important;
-        border-right: 1px solid rgba(56, 189, 248, 0.18);
+        background: linear-gradient(180deg, #051636 0%, #072052 55%, #04122B 100%) !important;
+        border-right: 1px solid rgba(56, 189, 248, 0.22);
+        box-shadow: 4px 0 24px rgba(2, 12, 34, 0.14);
         color: #F8FAFC;
     }
-    section[data-testid="stSidebar"] label, section[data-testid="stSidebar"] p, section[data-testid="stSidebar"] span {
-        color: #F8FAFC;
+    section[data-testid="stSidebar"] [data-testid="stSidebarContent"] {
+        padding-top: 0.65rem;
+        padding-left: 0.85rem;
+        padding-right: 0.85rem;
+    }
+    section[data-testid="stSidebar"] label p, section[data-testid="stSidebar"] p, section[data-testid="stSidebar"] span {
+        color: #F1F5F9;
     }
     .lq-sb-brand {
-        display: flex; align-items: center; gap: 12px;
-        padding: 10px 10px 14px 10px;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+        display: flex; align-items: center; gap: 11px;
+        padding: 10px 12px 14px 12px;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.18);
         margin-bottom: 12px;
     }
+    .lq-sb-logo-box {
+        width: 38px; height: 38px; border-radius: 11px;
+        background: linear-gradient(135deg, rgba(14, 165, 233, 0.22), rgba(37, 99, 235, 0.28));
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
     .lq-sb-title {
-        font-size: 1.32rem; font-weight: 800; font-style: italic;
+        font-size: 1.24rem; font-weight: 800; font-style: italic;
         letter-spacing: 0.03em; color: #FFFFFF; line-height: 1.05;
     }
     .lq-sb-sub {
-        font-size: 0.66rem; font-weight: 700; letter-spacing: 0.16em;
-        color: #93C5FD; text-transform: uppercase; margin-top: 4px;
+        font-size: 0.62rem; font-weight: 700; letter-spacing: 0.16em;
+        color: #7DD3FC; text-transform: uppercase; margin-top: 4px;
+    }
+    .lq-sb-sec {
+        display: flex; align-items: center; justify-content: space-between;
+        font-size: 0.72rem; font-weight: 800; letter-spacing: 0.09em;
+        text-transform: uppercase; color: #93C5FD;
+        margin: 14px 4px 8px 4px;
     }
 
-    /* Hide radio circle on sidebar nav to match Image-1 clean menu rows */
-    .st-key-lq_nav_radio [data-testid="stRadio"] > div { gap: 6px; }
+    /* Clean Sidebar Navigation Rows */
+    .st-key-lq_nav_radio [data-testid="stRadio"] > div { gap: 4px; }
     .st-key-lq_nav_radio [data-testid="stRadio"] label > div:first-child {
         display: none !important;
     }
     .st-key-lq_nav_radio [data-testid="stRadio"] label {
-        padding: 11px 16px !important;
-        border-radius: 14px !important;
+        padding: 10px 14px !important;
+        border-radius: 11px !important;
         cursor: pointer;
-        transition: all 0.16s ease;
+        transition: all 0.15s ease;
         margin: 0 !important;
         background: transparent;
+        border: 1px solid transparent;
     }
     .st-key-lq_nav_radio [data-testid="stRadio"] label:hover {
-        background: rgba(255, 255, 255, 0.08);
+        background: rgba(255, 255, 255, 0.07);
+        border-color: rgba(148, 163, 184, 0.16);
     }
     .st-key-lq_nav_radio [data-testid="stRadio"] label[data-checked="true"],
     .st-key-lq_nav_radio [data-testid="stRadio"] label:has(input:checked) {
-        background: linear-gradient(90deg, #0D6EFD 0%, #1D7BFF 100%) !important;
-        box-shadow: 0 8px 20px rgba(13, 110, 253, 0.35);
+        background: linear-gradient(90deg, #0EA5E9 0%, #2563EB 100%) !important;
+        border-color: rgba(125, 211, 252, 0.45) !important;
+        box-shadow: 0 6px 16px rgba(37, 99, 235, 0.32);
     }
     .st-key-lq_nav_radio [data-testid="stRadio"] label p {
         color: #FFFFFF !important;
         font-weight: 700;
-        font-size: 0.98rem;
+        font-size: 0.92rem;
     }
 
-    /* Sidebar Scan Setup Inputs — High Contrast Date Field */
-    .lq-sb-setup-hdr { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 0.92rem; color: #FFFFFF; margin: 12px 0 8px 0; }
+    /* Sidebar Inputs, Expanders & Primary CTA */
     section[data-testid="stSidebar"] [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
     section[data-testid="stSidebar"] [data-testid="stNumberInput"] input,
     section[data-testid="stSidebar"] [data-testid="stTextInput"] input {
-        background-color: #0D2452 !important; color: #F8FAFC !important; -webkit-text-fill-color: #F8FAFC !important;
-        border: 1px solid rgba(148, 163, 184, 0.30) !important; border-radius: 10px !important;
+        background-color: #0B214A !important;
+        color: #F8FAFC !important;
+        -webkit-text-fill-color: #F8FAFC !important;
+        border: 1px solid rgba(148, 163, 184, 0.28) !important;
+        border-radius: 9px !important;
+        font-size: 0.86rem;
+    }
+    section[data-testid="stSidebar"] [data-testid="stSelectbox"] div[data-baseweb="select"] > div:focus-within,
+    section[data-testid="stSidebar"] [data-testid="stNumberInput"] input:focus,
+    section[data-testid="stSidebar"] [data-testid="stTextInput"] input:focus {
+        border-color: #38BDF8 !important;
+        box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
     }
     section[data-testid="stSidebar"] [data-testid="stSelectbox"] span { color: #F8FAFC !important; }
     section[data-testid="stSidebar"] [data-testid="stDateInput"] > div > div,
@@ -566,7 +598,7 @@ st.markdown(
         -webkit-text-fill-color: #0F172A !important;
         font-weight: 700 !important;
         opacity: 1 !important;
-        border-radius: 10px !important;
+        border-radius: 9px !important;
     }
     section[data-testid="stSidebar"] [data-testid="stDateInput"] span,
     section[data-testid="stSidebar"] [data-testid="stDateInput"] div[data-baseweb="input"] span {
@@ -574,27 +606,52 @@ st.markdown(
         -webkit-text-fill-color: #0F172A !important;
         opacity: 1 !important;
     }
+    section[data-testid="stSidebar"] [data-testid="stExpander"] {
+        background: rgba(255, 255, 255, 0.03);
+        border: 1px solid rgba(148, 163, 184, 0.16);
+        border-radius: 12px;
+        margin-top: 8px;
+        overflow: hidden;
+    }
+    section[data-testid="stSidebar"] [data-testid="stExpander"] summary p {
+        font-weight: 700;
+        font-size: 0.86rem;
+        color: #F8FAFC;
+    }
+    section[data-testid="stSidebar"] .stButton button {
+        border-radius: 10px !important;
+        border: 1px solid rgba(148, 163, 184, 0.25) !important;
+        background: rgba(255, 255, 255, 0.06) !important;
+        color: #F8FAFC !important;
+        font-weight: 600 !important;
+    }
+    section[data-testid="stSidebar"] .stButton button:hover {
+        background: rgba(255, 255, 255, 0.12) !important;
+        border-color: rgba(125, 211, 252, 0.45) !important;
+    }
     .st-key-lq_run_scanner button {
-        width: 100%; border-radius: 12px !important; min-height: 42px !important;
-        border: none !important; background: linear-gradient(90deg, #0D6EFD 0%, #2563EB 100%) !important;
+        width: 100%; border-radius: 11px !important; min-height: 42px !important;
+        border: 1px solid rgba(125, 211, 252, 0.45) !important;
+        background: linear-gradient(90deg, #0EA5E9 0%, #2563EB 100%) !important;
+        box-shadow: 0 6px 16px rgba(37, 99, 235, 0.30);
         margin-top: 6px;
     }
     .st-key-lq_run_scanner button p { color: #FFFFFF !important; font-weight: 700 !important; font-size: 0.9rem !important; }
 
     .lq-sb-wave {
         margin-top: 14px;
-        border-radius: 14px;
+        border-radius: 12px;
         overflow: hidden;
-        background: radial-gradient(circle at 50% 80%, rgba(14, 165, 233, 0.35), rgba(3, 17, 43, 0.95));
-        border: 1px solid rgba(56, 189, 248, 0.18);
+        background: radial-gradient(circle at 50% 80%, rgba(14, 165, 233, 0.32), rgba(3, 17, 43, 0.96));
+        border: 1px solid rgba(56, 189, 248, 0.20);
     }
     .lq-sb-ver {
         text-align: center;
-        font-size: 0.78rem;
+        font-size: 0.74rem;
         font-weight: 600;
-        color: #CBD5E1;
+        color: #94A3B8;
         padding: 8px 6px 2px 6px;
-        letter-spacing: 0.02em;
+        letter-spacing: 0.03em;
     }
 
     /* Top Header & Pills */
@@ -666,6 +723,7 @@ st.markdown(
     table.lq-table td { padding: 9px 11px; border-bottom: 1px solid #E2E8F0; color: #0F172A; white-space: nowrap; }
     table.lq-table tbody tr.row-target { background: #ECFDF5; }
     table.lq-table tbody tr.row-trail { background: #EFF6FF; }
+    table.lq-table tbody tr.row-fastsl { background: #FFF7ED; }
     table.lq-table tbody tr.row-sl { background: #FEF2F2; }
     table.lq-table tbody tr.row-open { background: #FFFBEB; }
     .chip { display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; }
@@ -673,8 +731,10 @@ st.markdown(
     .chip-pe { background: #FEE2E2; color: #B91C1C; border: 1px solid #FCA5A5; }
     .chip-mc { background: #DBEAFE; color: #1D4ED8; border: 1px solid #93C5FD; margin-left: 4px; }
     .chip-tr { background: #E0E7FF; color: #3730A3; border: 1px solid #A5B4FC; margin-left: 4px; }
+    .chip-fs { background: #FFEDD5; color: #9A3412; border: 1px solid #FDBA74; margin-left: 4px; }
     .chip-target { background: #DCFCE7; color: #047857; border: 1px solid #6EE7B7; }
     .chip-trail { background: #DBEAFE; color: #1E40AF; border: 1px solid #93C5FD; }
+    .chip-fastsl { background: #FFEDD5; color: #9A3412; border: 1px solid #FDBA74; }
     .chip-sl { background: #FEE2E2; color: #B91C1C; border: 1px solid #FCA5A5; }
     .chip-open { background: #FEF3C7; color: #B45309; border: 1px solid #FCD34D; }
     .pnl-pos { color: #047857; font-weight: 800; } .pnl-neg { color: #DC2626; font-weight: 800; } .pnl-neu { color: #64748B; }
@@ -707,6 +767,9 @@ class Rules:
     use_trailing_profit_lock: bool = True
     trail_trigger_profit: float = DEFAULT_TRAIL_TRIGGER_PROFIT
     trail_lock_profit: float = DEFAULT_TRAIL_LOCK_PROFIT
+    use_touch_fall_fast_sl: bool = True
+    fast_sl_profit_gate: float = DEFAULT_FAST_SL_PROFIT_GATE
+    fast_sl_max_loss: float = DEFAULT_FAST_SL_MAX_LOSS
     big_915_min_range_pct: float = 5.0
     max_sl_pts_100_to_200: float = 15.0
     max_sl_pts_200_to_400: float = 20.0
@@ -854,8 +917,8 @@ def run_strike(candles: list, prev_day: tuple, rules: Rules, strike: str = "", s
                 peak = 0.0
                 cooldown_left = rules.cooldown_candles
             else:
-                # Trailing Profit Lock: once unrealized profit hits trail_trigger_profit (default ₹7,500),
-                # lock SL at entry + (trail_lock_profit / qty) (default +₹1,500 profit) and never lower SL again.
+                peak_profit = max(0.0, (peak - trade.entry) * trade.qty)
+
                 if rules.use_trailing_profit_lock and trade.qty > 0:
                     unrealized_high_pnl = (c.high - trade.entry) * trade.qty
                     if unrealized_high_pnl >= rules.trail_trigger_profit - EPS:
@@ -865,15 +928,39 @@ def run_strike(candles: list, prev_day: tuple, rules: Rules, strike: str = "", s
                             trade.trail_locked = True
                             trade.tags = _append_tag(trade.tags, f"TRAIL ₹{int(round(rules.trail_lock_profit))}")
 
-                if c.low <= trade.stop + EPS:
+                effective_sl = trade.stop
+                fast_sl_triggered = False
+                if (
+                    not trade.trail_locked
+                    and rules.use_touch_fall_fast_sl
+                    and trade.qty > 0
+                    and peak_profit < rules.fast_sl_profit_gate - EPS
+                ):
+                    fast_sl_price = min(
+                        trade.entry - rules.mintick,
+                        max(trade.stop, trade.entry - (rules.fast_sl_max_loss / trade.qty)),
+                    )
+                    if fast_sl_price > effective_sl + EPS:
+                        effective_sl = fast_sl_price
+                        fast_sl_triggered = True
+
+                if c.low <= effective_sl + EPS:
                     if trade.trail_locked:
-                        # Protected exit at locked profit level (never drops back to loss)
                         trade.status = "TRAIL LOCK HIT"
                         trade.exit_time = c.time
                         trade.pnl = (trade.stop - trade.entry) * trade.qty
                         trade = None
                         peak = 0.0
                         cooldown_left = rules.cooldown_candles
+                    elif fast_sl_triggered:
+                        trade.stop = effective_sl
+                        trade.status = "FAST SL HIT"
+                        trade.exit_time = c.time
+                        trade.pnl = (effective_sl - trade.entry) * trade.qty
+                        trade.tags = _append_tag(trade.tags, f"FAST SL ₹{int(round(rules.fast_sl_max_loss))}")
+                        trade = None
+                        peak = 0.0
+                        cooldown_left = 0
                     else:
                         move_pct = (peak - trade.entry) / trade.entry * 100.0
                         weak_hidden = rules.auto_hide_weak_entry and (move_pct < rules.weak_move_pct - EPS)
@@ -972,10 +1059,6 @@ def run_strike(candles: list, prev_day: tuple, rules: Rules, strike: str = "", s
 
 
 def apply_consecutive_side_cap(ordered_trades: list, max_same_side: int) -> list:
-    """Allow up to max_same_side consecutive entries on the same side (e.g. 5 CE, block 6th CE).
-    An opposite-side entry is permitted and resets the consecutive streak so subsequent
-    entries on the prior side are allowed again.
-    """
     cap = int(max_same_side)
     if cap <= 0:
         return []
@@ -1596,6 +1679,8 @@ def render_trade_log_html(df: pd.DataFrame):
             row_cls, st_cls = "row-target", "chip-target"
         elif status == "TRAIL LOCK HIT":
             row_cls, st_cls = "row-trail", "chip-trail"
+        elif status == "FAST SL HIT":
+            row_cls, st_cls = "row-fastsl", "chip-fastsl"
         elif status == "SL HIT":
             row_cls, st_cls = "row-sl", "chip-sl"
         else:
@@ -1608,6 +1693,8 @@ def render_trade_log_html(df: pd.DataFrame):
         for part in [p.strip() for p in tags_str.split(",") if p.strip()]:
             if part == "MONEY CANDLE":
                 tag_badges += f"<span class='chip chip-mc'>{escape(part)}</span>"
+            elif part.startswith("FAST SL"):
+                tag_badges += f"<span class='chip chip-fs'>{escape(part)}</span>"
             else:
                 tag_badges += f"<span class='chip chip-tr'>{escape(part)}</span>"
         rows.append(
@@ -1630,7 +1717,7 @@ def render_trade_log_html(df: pd.DataFrame):
 
 
 # =============================================================================
-# 5. SIDEBAR NAVIGATION (IMAGE-1 STYLE) + SCAN SETUP + RULES
+# 5. SIDEBAR NAVIGATION + SCAN SETUP + RULES
 # =============================================================================
 @st.cache_data(ttl=15, show_spinner=False)
 def fund_limits(client_id, token):
@@ -1680,10 +1767,12 @@ with st.sidebar:
     st.markdown(
         """
         <div class="lq-sb-brand">
-          <svg width="32" height="32" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M5 25L13.5 7H18.5L10 25H5Z" fill="#0EA5E9"/>
-            <path d="M14.5 25L23 7H28L19.5 25H14.5Z" fill="#2563EB"/>
-          </svg>
+          <div class="lq-sb-logo-box">
+            <svg width="24" height="24" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M5 25L13.5 7H18.5L10 25H5Z" fill="#38BDF8"/>
+              <path d="M14.5 25L23 7H28L19.5 25H14.5Z" fill="#60A5FA"/>
+            </svg>
+          </div>
           <div>
             <div class="lq-sb-title">LEO QUANTA</div>
             <div class="lq-sb-sub">AUTO-TRADING BOT</div>
@@ -1693,6 +1782,7 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
 
+    st.markdown('<div class="lq-sb-sec"><span>Navigation</span></div>', unsafe_allow_html=True)
     with st.container(key="lq_nav_radio"):
         nav_choice = st.radio(
             "Navigation",
@@ -1706,7 +1796,7 @@ with st.sidebar:
     dhan_access_token = st.session_state["dhan_access_token"]
     tok_info = get_token_expiry_info(dhan_access_token)
 
-    st.markdown('<div class="lq-sb-setup-hdr">⚙️ Scan Setup</div>', unsafe_allow_html=True)
+    st.markdown('<div class="lq-sb-sec"><span>Scan Setup</span></div>', unsafe_allow_html=True)
     index_choice = st.selectbox("Index", ["NIFTY", "SENSEX"], key="sb_index", on_change=on_scan_param_change)
     scan_date = st.date_input("Scan Date", value=now_ist().date(), key="sb_scan_date", on_change=on_scan_param_change)
     try:
@@ -1752,6 +1842,19 @@ with st.sidebar:
         max_wait_candles = st.number_input("Max Candles After Lower Candle", min_value=1, max_value=30, value=12)
         sl_pct_below_entry = st.number_input("SL % Below Entry", min_value=0.1, max_value=90.0, value=10.0, step=0.5)
         use_sl_pct_below_entry = st.checkbox("Use SL % Below Entry (Off = Lower Candle Low)", value=True)
+        use_touch_fall_fast_sl = st.checkbox("Touch & Fall-Down Fast SL (Before ₹1,000 Profit)", value=True)
+        fast_sl_profit_gate = st.number_input(
+            "Fast SL Profit Gate (₹, Below = Touch/Fall)",
+            min_value=100.0,
+            value=DEFAULT_FAST_SL_PROFIT_GATE,
+            step=250.0,
+        )
+        fast_sl_max_loss = st.number_input(
+            "Fast SL Loss Cap (₹)",
+            min_value=100.0,
+            value=DEFAULT_FAST_SL_MAX_LOSS,
+            step=250.0,
+        )
         use_trailing_profit_lock = st.checkbox("Trailing Profit Lock (SL -> Min Profit)", value=True)
         trail_trigger_profit = st.number_input(
             "Trail Trigger Profit (₹)",
@@ -1809,7 +1912,7 @@ with st.sidebar:
             <path d="M0,42 C85,22 175,58 280,30 L280,56 L0,56 Z" fill="#38BDF8" fill-opacity="0.65"/>
           </svg>
         </div>
-        <div class="lq-sb-ver">v2.7.0 &nbsp;|&nbsp; Trading Terminal</div>
+        <div class="lq-sb-ver">v2.8.0 &nbsp;|&nbsp; Trading Terminal</div>
         """,
         unsafe_allow_html=True,
     )
@@ -1824,6 +1927,9 @@ rule_values = dict(
     use_trailing_profit_lock=use_trailing_profit_lock,
     trail_trigger_profit=trail_trigger_profit,
     trail_lock_profit=trail_lock_profit,
+    use_touch_fall_fast_sl=use_touch_fall_fast_sl,
+    fast_sl_profit_gate=fast_sl_profit_gate,
+    fast_sl_max_loss=fast_sl_max_loss,
     big_915_min_range_pct=big_915_min_range_pct,
     max_sl_pts_100_to_200=max_sl_pts_100_to_200,
     max_sl_pts_200_to_400=max_sl_pts_200_to_400,
@@ -2008,139 +2114,4 @@ def render_dashboard():
             scan_fn=scan_day,
             get_cfg=lambda c=current_cfg: c,
             client_id=dhan_client_id,
-            access_token=dhan_access_token,
-            scan_date=scan_date,
-        )
-        worker.update_config(current_cfg)
-        worker.start()
-        st.session_state["worker"] = worker
-        st.session_state["worker_signature"] = signature
-    else:
-        worker.update_config(current_cfg)
-        if not worker.is_alive():
-            worker.start()
-
-    snap = worker.get_snapshot()
-    view = snap["view"] or feed.day_view(timeframe)
-    day_trades = snap["trades"] if snap["view"] else scan_day(view, rules)
-    with feed._lock:
-        live_prices = {**dict(feed.price), **dict(snap["prices"] or {})}
-    last_tick = now if refresh_interval() else (snap["updated_at"] or feed.updated_at or now)
-    st.session_state["last_tick"] = last_tick
-
-    if snap.get("error"):
-        if is_token_error_text(snap["error"]):
-            st.error(f"⏰ Dhan Token Expired / Invalid: {snap['error']}")
-        else:
-            st.warning(f"Backend refresh note: {snap['error']}")
-    if feed.failed:
-        st.warning("Some strikes did not load. Press Run Scanner. " + "; ".join(feed.failed[:3]))
-
-    trade_rows = []
-    for t in day_trades:
-        ltp = live_prices.get(t.strike)
-        if ltp is None and t.strike in view and view[t.strike][2]:
-            ltp = view[t.strike][2][-1].close
-        trade_rows.append(t.row(live_ltp=ltp))
-
-    trades = pd.DataFrame(trade_rows)
-    status_col = trades["Status"] if not trades.empty else pd.Series(dtype=str)
-    t_cnt = int(status_col.isin(["TARGET HIT", "TRAIL LOCK HIT"]).sum())
-    s_cnt = int((status_col == "SL HIT").sum())
-    o_cnt = int((status_col == "OPEN").sum())
-    computed_total_pnl = float(trades["P&L (₹)"].sum()) if not trades.empty else 0.0
-    st.session_state["single_source_pnl"] = computed_total_pnl
-    win = t_cnt / (t_cnt + s_cnt) * 100 if t_cnt + s_cnt else 0.0
-
-    st.markdown(
-        f"""<div class="kpi-grid">
-        <div class="kpi-tile kt-blue"><div class="kt-badge">🎯</div><div><div class="kt-lbl">Total Entries</div><div class="kt-val">{len(trades)}</div></div></div>
-        <div class="kpi-tile kt-green"><div class="kt-badge">✓</div><div><div class="kt-lbl">Target / Trail Wins</div><div class="kt-val">{t_cnt}</div></div></div>
-        <div class="kpi-tile kt-red"><div class="kt-badge">✕</div><div><div class="kt-lbl">Stop Loss Hits</div><div class="kt-val">{s_cnt}</div></div></div>
-        <div class="kpi-tile kt-orange"><div class="kt-badge">⏳</div><div><div class="kt-lbl">Open</div><div class="kt-val">{o_cnt}</div></div></div>
-        <div class="kpi-tile kt-purple"><div class="kt-badge">🏆</div><div><div class="kt-lbl">Win Rate</div><div class="kt-val">{win:.1f}%</div></div></div>
-        </div>""",
-        unsafe_allow_html=True,
-    )
-
-    log_title = "PAPER TRADE LOG" if active_mode == "PAPER" else "SIGNAL / REAL TRADE LOG"
-    log_title += f" - {timeframe}-MIN CANDLES - {feed.expiry:%d %b} EXPIRY"
-    iv = refresh_interval()
-    auto_tag = f"auto-refresh {iv}s ON (live market)" if (live and iv) else (f"auto-refresh {iv}s ON (always active)" if iv else "auto-refresh OFF")
-    age_txt = f" ({max(0, int((now_ist() - last_tick).total_seconds()))}s ago)" if (iv and last_tick) else ""
-    day_state = f"LIVE • last tick {last_tick:%H:%M:%S}{age_txt}" if (live and last_tick) else f"SCAN DATE {scan_date:%d %b %Y} • TICK {last_tick:%H:%M:%S}{age_txt}"
-    trail_meta = f"Trail ₹{int(rules.trail_trigger_profit)}->+₹{int(rules.trail_lock_profit)}" if rules.use_trailing_profit_lock else "Trail OFF"
-    meta_text = f"{day_state} • {auto_tag} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles • {trail_meta} • Max {rules.max_trades_per_day}/day"
-
-    st.markdown('<div class="lq-log-shell">', unsafe_allow_html=True)
-    hdr_col, btn_col = st.columns([6.5, 0.6])
-    with hdr_col:
-        st.markdown(
-            f'<div class="lq-log-top">'
-            f'<span class="lq-log-title">📊 {escape(log_title)}</span>'
-            f'<span class="lq-log-meta">{escape(meta_text)}</span>'
-            f'</div>',
-            unsafe_allow_html=True,
-        )
-    with btn_col:
-        if st.button("↻", key="lq_sync_refresh", help="Reload full day / Sync UI"):
-            on_scan_param_change()
-            st.rerun()
-
-    if trades.empty:
-        st.info("No entry yet.")
-    else:
-        render_trade_log_html(trades)
-    st.markdown("</div>", unsafe_allow_html=True)
-
-    if snap.get("order_events"):
-        st.markdown('<div class="lq-section-header"><span class="lq-section-title">📡 Backend Order Dispatch Log</span></div>', unsafe_allow_html=True)
-        for ev in snap["order_events"]:
-            st.code(ev, language=None)
-
-    if nav_choice in ("Dashboard", "Scanner & Proxy", "Reports"):
-        st.markdown('<div class="lq-section-header"><span class="lq-section-title">🔍 Check one strike (compare with its TradingView chart)</span></div>', unsafe_allow_html=True)
-        pick = st.selectbox("Strike", sorted(view), index=None, placeholder="Choose a strike, for example 25650 PE", key="check_strike")
-        if pick:
-            side, prev, bars, unfinished = view[pick]
-            own = run_strike(bars, prev, rules, pick, side, unfinished)
-            st.caption(f"All signals of {pick}, expiry {feed.expiry:%d %b %Y}.")
-            if own:
-                own_ltp = live_prices.get(pick, bars[-1].close if bars else None)
-                render_trade_log_html(pd.DataFrame([t.row(live_ltp=own_ltp) for t in own]))
-            else:
-                st.info("No entry on this strike.")
-            st.caption("Levels: " + "  •  ".join(f"{name} {value:.2f}" for name, value in levels(*prev).items()))
-
-        rows = []
-        for label, (side, prev, bars, _) in view.items():
-            mine = trades[trades["Strike"] == label] if not trades.empty else trades
-            in_range = any(b.low <= price_max and b.high >= price_min for b in bars)
-            if not (in_range or len(mine)):
-                continue
-            rows.append({
-                "Strike": label,
-                "Type": side,
-                "9:15 Price (₹)": bars[0].open,
-                "Last Price (₹)": live_prices.get(label, bars[-1].close),
-                "Entries": len(mine),
-                "Target Hit": int(mine["Status"].isin(["TARGET HIT", "TRAIL LOCK HIT"]).sum()) if len(mine) else 0,
-                "SL Hit": int((mine["Status"] == "SL HIT").sum()) if len(mine) else 0,
-                "Net P&L (₹)": float(mine["P&L (₹)"].sum()) if len(mine) else 0.0,
-            })
-        st.markdown(f'<div class="lq-section-header"><span class="lq-section-title">🎯 Strikes that traded in ₹{price_min}-{price_max} (CE + PE)</span></div>', unsafe_allow_html=True)
-        if rows:
-            render_strike_table_html(pd.DataFrame(rows).sort_values("Strike"))
-        else:
-            st.info("No strike has traded in your price range.")
-
-    if active_mode == "REAL":
-        st.markdown('<div class="lq-section-header"><span class="lq-section-title">📘 Live DhanHQ Order Book</span></div>', unsafe_allow_html=True)
-        book = order_book(dhan_client_id, dhan_access_token)
-        if book:
-            st.dataframe(pd.DataFrame(book), hide_index=True, width="stretch")
-        else:
-            st.info("No orders in your DhanHQ order book today.")
-
-
-render_dashboard()
+            access_token=dhan
