@@ -41,6 +41,7 @@ MAX_FAILS, LOCK_SECONDS = 5, 300      # 5 wrong tries -> wait 5 minutes
 IST = timezone(timedelta(hours=5, minutes=30))
 DEFAULT_TRUEIP_PROXY = "http://u1587_7f881963:ywlbWyRzOvlS4Jq8@ipv6-mumbai.trueip.in:11587"
 MAX_TRADES_PER_DAY = 10
+MAX_CONSECUTIVE_SAME_SIDE = 5
 
 AUTH_CSS = """
 <style>
@@ -713,6 +714,7 @@ class Rules:
     weak_move_pct: float = 1.0
     auto_hide_weak_entry: bool = True
     max_trades_per_day: int = MAX_TRADES_PER_DAY
+    max_consecutive_same_side: int = MAX_CONSECUTIVE_SAME_SIDE
     price_min: float = 110.0
     price_max: float = 210.0
     mintick: float = 0.05
@@ -932,6 +934,31 @@ def run_strike(candles: list, prev_day: tuple, rules: Rules, strike: str = "", s
     return trades
 
 
+def apply_consecutive_side_cap(ordered_trades: list, max_same_side: int) -> list:
+    """Allow up to max_same_side consecutive entries on the same side (e.g. 5 CE, block 6th CE).
+    An opposite-side entry is permitted and resets the consecutive streak so subsequent
+    entries on the prior side are allowed again.
+    """
+    cap = int(max_same_side)
+    if cap <= 0:
+        return []
+    accepted = []
+    streak_side = None
+    streak_count = 0
+    for t in ordered_trades:
+        side = (t.side or "").upper()
+        if side == streak_side:
+            if streak_count >= cap:
+                continue
+            streak_count += 1
+            accepted.append(t)
+        else:
+            streak_side = side
+            streak_count = 1
+            accepted.append(t)
+    return accepted
+
+
 def scan_day(strikes: dict, rules: Rules) -> list:
     found = []
     for label, (side, prev_day, candles, unfinished_from) in strikes.items():
@@ -941,8 +968,10 @@ def scan_day(strikes: dict, rules: Rules) -> list:
     for t in sorted(found, key=lambda t: (t.entry - t.stop) / t.entry):
         best.setdefault((t.side, t.entry_time), t)
     ordered = sorted(best.values(), key=lambda t: (t.entry_time, t.side))
+    max_same_side = int(getattr(rules, "max_consecutive_same_side", MAX_CONSECUTIVE_SAME_SIDE))
+    side_filtered = apply_consecutive_side_cap(ordered, max_same_side)
     max_daily = max(0, int(getattr(rules, "max_trades_per_day", MAX_TRADES_PER_DAY)))
-    return ordered[:max_daily]
+    return side_filtered[:max_daily]
 
 
 # =============================================================================
@@ -1681,6 +1710,13 @@ with st.sidebar:
         risk_per_trade = st.number_input("Risk Per Trade (₹)", value=2500, step=500)
         target_amount = st.number_input("Target Profit (₹)", value=10000, step=500)
         max_trades_per_day = st.number_input("Max Trades Per Day", min_value=1, max_value=50, value=MAX_TRADES_PER_DAY, step=1)
+        max_consecutive_same_side = st.number_input(
+            "Max Consecutive Same-Side Entries",
+            min_value=1,
+            max_value=20,
+            value=MAX_CONSECUTIVE_SAME_SIDE,
+            step=1,
+        )
         cooldown_candles = st.number_input("Cooling Period (bars) after Target", min_value=0, value=5)
         sl_cooldown_pct = st.number_input("SL Cooldown Drop %", min_value=0.1, value=5.0, step=0.1)
         weak_move_pct = st.number_input("Min Profit % to Enforce SL Cooldown", min_value=0.0, value=1.0, step=0.1)
@@ -1730,6 +1766,7 @@ rule_values = dict(
     max_wait_candles=int(max_wait_candles),
     use_fifty_pct_rule=use_fifty_pct_rule,
     max_trades_per_day=int(max_trades_per_day),
+    max_consecutive_same_side=int(max_consecutive_same_side),
     cooldown_candles=int(cooldown_candles),
     sl_cooldown_pct=sl_cooldown_pct,
     weak_move_pct=weak_move_pct,
@@ -1966,7 +2003,7 @@ def render_dashboard():
     auto_tag = f"auto-refresh {iv}s ON (live market)" if (live and iv) else (f"auto-refresh {iv}s ON (always active)" if iv else "auto-refresh OFF")
     age_txt = f" ({max(0, int((now_ist() - last_tick).total_seconds()))}s ago)" if (iv and last_tick) else ""
     day_state = f"LIVE • last tick {last_tick:%H:%M:%S}{age_txt}" if (live and last_tick) else f"SCAN DATE {scan_date:%d %b %Y} • TICK {last_tick:%H:%M:%S}{age_txt}"
-    meta_text = f"{day_state} • {auto_tag} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles • Max {rules.max_trades_per_day}/day"
+    meta_text = f"{day_state} • {auto_tag} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles • Max {rules.max_trades_per_day}/day • Max {rules.max_consecutive_same_side} same-side streak"
 
     st.markdown('<div class="lq-log-shell">', unsafe_allow_html=True)
     hdr_col, btn_col = st.columns([6.5, 0.6])
