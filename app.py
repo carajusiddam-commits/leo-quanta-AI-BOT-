@@ -2114,4 +2114,140 @@ def render_dashboard():
             scan_fn=scan_day,
             get_cfg=lambda c=current_cfg: c,
             client_id=dhan_client_id,
-            access_token=dhan
+            access_token=dhan_access_token,
+            scan_date=scan_date,
+        )
+        worker.update_config(current_cfg)
+        worker.start()
+        st.session_state["worker"] = worker
+        st.session_state["worker_signature"] = signature
+    else:
+        worker.update_config(current_cfg)
+        if not worker.is_alive():
+            worker.start()
+
+    snap = worker.get_snapshot()
+    view = snap["view"] or feed.day_view(timeframe)
+    day_trades = snap["trades"] if snap["view"] else scan_day(view, rules)
+    with feed._lock:
+        live_prices = {**dict(feed.price), **dict(snap["prices"] or {})}
+    last_tick = now if refresh_interval() else (snap["updated_at"] or feed.updated_at or now)
+    st.session_state["last_tick"] = last_tick
+
+    if snap.get("error"):
+        if is_token_error_text(snap["error"]):
+            st.error(f"⏰ Dhan Token Expired / Invalid: {snap['error']}")
+        else:
+            st.warning(f"Backend refresh note: {snap['error']}")
+    if feed.failed:
+        st.warning("Some strikes did not load. Press Run Scanner. " + "; ".join(feed.failed[:3]))
+
+    trade_rows = []
+    for t in day_trades:
+        ltp = live_prices.get(t.strike)
+        if ltp is None and t.strike in view and view[t.strike][2]:
+            ltp = view[t.strike][2][-1].close
+        trade_rows.append(t.row(live_ltp=ltp))
+
+    trades = pd.DataFrame(trade_rows)
+    status_col = trades["Status"] if not trades.empty else pd.Series(dtype=str)
+    t_cnt = int(status_col.isin(["TARGET HIT", "TRAIL LOCK HIT"]).sum())
+    s_cnt = int(status_col.isin(["SL HIT", "FAST SL HIT"]).sum())
+    o_cnt = int((status_col == "OPEN").sum())
+    computed_total_pnl = float(trades["P&L (₹)"].sum()) if not trades.empty else 0.0
+    st.session_state["single_source_pnl"] = computed_total_pnl
+    win = t_cnt / (t_cnt + s_cnt) * 100 if t_cnt + s_cnt else 0.0
+
+    st.markdown(
+        f"""<div class="kpi-grid">
+        <div class="kpi-tile kt-blue"><div class="kt-badge">🎯</div><div><div class="kt-lbl">Total Entries</div><div class="kt-val">{len(trades)}</div></div></div>
+        <div class="kpi-tile kt-green"><div class="kt-badge">✓</div><div><div class="kt-lbl">Target / Trail Wins</div><div class="kt-val">{t_cnt}</div></div></div>
+        <div class="kpi-tile kt-red"><div class="kt-badge">✕</div><div><div class="kt-lbl">Stop Loss Hits</div><div class="kt-val">{s_cnt}</div></div></div>
+        <div class="kpi-tile kt-orange"><div class="kt-badge">⏳</div><div><div class="kt-lbl">Open</div><div class="kt-val">{o_cnt}</div></div></div>
+        <div class="kpi-tile kt-purple"><div class="kt-badge">🏆</div><div><div class="kt-lbl">Win Rate</div><div class="kt-val">{win:.1f}%</div></div></div>
+        </div>""",
+        unsafe_allow_html=True,
+    )
+
+    log_title = "PAPER TRADE LOG" if active_mode == "PAPER" else "SIGNAL / REAL TRADE LOG"
+    log_title += f" - {timeframe}-MIN CANDLES - {feed.expiry:%d %b} EXPIRY"
+    iv = refresh_interval()
+    auto_tag = f"auto-refresh {iv}s ON (live market)" if (live and iv) else (f"auto-refresh {iv}s ON (always active)" if iv else "auto-refresh OFF")
+    age_txt = f" ({max(0, int((now_ist() - last_tick).total_seconds()))}s ago)" if (iv and last_tick) else ""
+    day_state = f"LIVE • last tick {last_tick:%H:%M:%S}{age_txt}" if (live and last_tick) else f"SCAN DATE {scan_date:%d %b %Y} • TICK {last_tick:%H:%M:%S}{age_txt}"
+    fast_meta = f"FastSL <₹{int(rules.fast_sl_profit_gate)}->₹{int(rules.fast_sl_max_loss)}" if rules.use_touch_fall_fast_sl else "FastSL OFF"
+    trail_meta = f"Trail ₹{int(rules.trail_trigger_profit)}->+₹{int(rules.trail_lock_profit)}" if rules.use_trailing_profit_lock else "Trail OFF"
+    meta_text = f"{day_state} • {auto_tag} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles • {fast_meta} • {trail_meta} • Max {rules.max_trades_per_day}/day"
+
+    st.markdown('<div class="lq-log-shell">', unsafe_allow_html=True)
+    hdr_col, btn_col = st.columns([6.5, 0.6])
+    with hdr_col:
+        st.markdown(
+            f'<div class="lq-log-top">'
+            f'<span class="lq-log-title">📊 {escape(log_title)}</span>'
+            f'<span class="lq-log-meta">{escape(meta_text)}</span>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+    with btn_col:
+        if st.button("↻", key="lq_sync_refresh", help="Reload full day / Sync UI"):
+            on_scan_param_change()
+            st.rerun()
+
+    if trades.empty:
+        st.info("No entry yet.")
+    else:
+        render_trade_log_html(trades)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    if snap.get("order_events"):
+        st.markdown('<div class="lq-section-header"><span class="lq-section-title">📡 Backend Order Dispatch Log</span></div>', unsafe_allow_html=True)
+        for ev in snap["order_events"]:
+            st.code(ev, language=None)
+
+    if nav_choice in ("Dashboard", "Scanner & Proxy", "Reports"):
+        st.markdown('<div class="lq-section-header"><span class="lq-section-title">🔍 Check one strike (compare with its TradingView chart)</span></div>', unsafe_allow_html=True)
+        pick = st.selectbox("Strike", sorted(view), index=None, placeholder="Choose a strike, for example 25650 PE", key="check_strike")
+        if pick:
+            side, prev, bars, unfinished = view[pick]
+            own = run_strike(bars, prev, rules, pick, side, unfinished)
+            st.caption(f"All signals of {pick}, expiry {feed.expiry:%d %b %Y}.")
+            if own:
+                own_ltp = live_prices.get(pick, bars[-1].close if bars else None)
+                render_trade_log_html(pd.DataFrame([t.row(live_ltp=own_ltp) for t in own]))
+            else:
+                st.info("No entry on this strike.")
+            st.caption("Levels: " + "  •  ".join(f"{name} {value:.2f}" for name, value in levels(*prev).items()))
+
+        rows = []
+        for label, (side, prev, bars, _) in view.items():
+            mine = trades[trades["Strike"] == label] if not trades.empty else trades
+            in_range = any(b.low <= price_max and b.high >= price_min for b in bars)
+            if not (in_range or len(mine)):
+                continue
+            rows.append({
+                "Strike": label,
+                "Type": side,
+                "9:15 Price (₹)": bars[0].open,
+                "Last Price (₹)": live_prices.get(label, bars[-1].close),
+                "Entries": len(mine),
+                "Target Hit": int(mine["Status"].isin(["TARGET HIT", "TRAIL LOCK HIT"]).sum()) if len(mine) else 0,
+                "SL Hit": int(mine["Status"].isin(["SL HIT", "FAST SL HIT"]).sum()) if len(mine) else 0,
+                "Net P&L (₹)": float(mine["P&L (₹)"].sum()) if len(mine) else 0.0,
+            })
+        st.markdown(f'<div class="lq-section-header"><span class="lq-section-title">🎯 Strikes that traded in ₹{price_min}-{price_max} (CE + PE)</span></div>', unsafe_allow_html=True)
+        if rows:
+            render_strike_table_html(pd.DataFrame(rows).sort_values("Strike"))
+        else:
+            st.info("No strike has traded in your price range.")
+
+    if active_mode == "REAL":
+        st.markdown('<div class="lq-section-header"><span class="lq-section-title">📘 Live DhanHQ Order Book</span></div>', unsafe_allow_html=True)
+        book = order_book(dhan_client_id, dhan_access_token)
+        if book:
+            st.dataframe(pd.DataFrame(book), hide_index=True, width="stretch")
+        else:
+            st.info("No orders in your DhanHQ order book today.")
+
+
+render_dashboard()
