@@ -1060,7 +1060,7 @@ def scan_day(strikes: dict, rules: Rules) -> list:
 
 
 # =============================================================================
-# 2. DHAN DATA + RATE-LIMITED LOADER + REAL ORDER EXECUTION
+# 2. DHAN DATA + FAST PARALLEL LOADER + REAL ORDER EXECUTION
 # =============================================================================
 SCRIP_URL = "https://images.dhan.co/api-data/api-scrip-master.csv"
 MARKET_OPEN, MARKET_CLOSE = dtime(9, 15), dtime(15, 30)
@@ -1109,11 +1109,6 @@ def dhan_error(res) -> str:
 def is_token_error_text(msg: str) -> bool:
     u = (msg or "").upper()
     return any(k in u for k in ("DH-901", "807", "TOKEN EXPIRED", "INVALID TOKEN", "AUTHENTICATION FAILED"))
-
-
-def _is_rate_limit_error(msg: str) -> bool:
-    u = (msg or "").upper()
-    return any(k in u for k in ("DH-904", "RATE_LIMIT", "RATE LIMIT", "TOO MANY REQUESTS", "RL001", "805", "806"))
 
 
 def parse_candles(data, last: date) -> list:
@@ -1200,126 +1195,55 @@ def place_real_buy(
 
 
 @st.cache_resource
-def request_clock(client_id: str, access_token: str) -> dict:
-    token_fp = hashlib.sha256((access_token or "").encode()).hexdigest()[:12]
-    return {
-        "key": f"{client_id}:{token_fp}",
-        "lock": threading.Lock(),
-        "data": 0.0,
-        "quote": 0.0,
-        "backoff_until": 0.0,
-    }
+def request_clock(client_id: str) -> dict:
+    return {"lock": threading.Lock(), "data": 0.0, "quote": 0.0}
 
 
 class DhanData:
-    GAP = {"data": 0.30, "quote": 1.35}
+    GAP = {"data": 0.20, "quote": 1.0}
 
     def __init__(self, client_id: str, access_token: str):
         self.api = dhanhq(DhanContext(client_id, access_token))
-        self._clock = request_clock(client_id, access_token)
+        self._clock = request_clock(client_id)
 
     def _wait(self, kind: str):
-        while True:
-            now_m = time.monotonic()
-            with self._clock["lock"]:
-                backoff_rem = self._clock["backoff_until"] - now_m
-                if backoff_rem > 0:
-                    sleep_for = min(backoff_rem, 1.0)
-                else:
-                    start = max(now_m, self._clock[kind])
-                    self._clock[kind] = start + self.GAP[kind]
-                    sleep_for = max(0.0, start - now_m)
-                    if sleep_for == 0.0:
-                        return
-            time.sleep(sleep_for)
-
-    def _trip_backoff(self, seconds: float = 2.5):
         with self._clock["lock"]:
-            self._clock["backoff_until"] = max(self._clock["backoff_until"], time.monotonic() + seconds)
+            start = max(time.monotonic(), self._clock[kind])
+            self._clock[kind] = start + self.GAP[kind]
+        time.sleep(max(0.0, start - time.monotonic()))
 
     def candles(self, security_id, segment: str, instrument: str, first: date, last: date) -> list:
         error = ""
-        for attempt in range(3):
+        for attempt in range(2):
             self._wait("data")
-            try:
-                res = self.api.intraday_minute_data(
-                    str(security_id),
-                    segment,
-                    instrument,
-                    first.isoformat(),
-                    (last + timedelta(days=1)).isoformat(),
-                )
-            except Exception as e:
-                error = str(e)
-                if _is_rate_limit_error(error):
-                    self._trip_backoff(2.0 * (attempt + 1))
-                    continue
-                if attempt < 2:
-                    time.sleep(0.5 * (attempt + 1))
-                    continue
-                raise RuntimeError(f"Dhan candle data failed: {error}")
-
-            if isinstance(res, dict) and res.get("status") == "success":
+            res = self.api.intraday_minute_data(str(security_id), segment, instrument,
+                                                first.isoformat(), (last + timedelta(days=1)).isoformat())
+            if res.get("status") == "success":
                 return parse_candles(res.get("data"), last)
-
             error = dhan_error(res)
-            if any(code in error.upper() for code in ("DH-901", "DH-902", "807")):
+            if any(code in error for code in ("DH-901", "DH-902", "807")):
                 break
-            if _is_rate_limit_error(error):
-                self._trip_backoff(2.0 * (attempt + 1))
-                continue
-            if attempt < 2:
-                time.sleep(0.5 * (attempt + 1))
+            if attempt < 1:
+                time.sleep(0.4)
         raise RuntimeError(f"Dhan candle data failed: {error}")
 
     def prices(self, segment: str, ids: list) -> dict:
-        clean_ids = []
-        seen = set()
-        for i in ids:
-            iv = int(i)
-            if iv not in seen:
-                seen.add(iv)
-                clean_ids.append(iv)
-        if not clean_ids:
-            return {}
-
-        last_err = ""
-        for attempt in range(2):
-            self._wait("quote")
-            try:
-                res = self.api.ticker_data({segment: clean_ids})
-            except Exception as e:
-                last_err = str(e)
-                if _is_rate_limit_error(last_err):
-                    self._trip_backoff(2.0)
-                    continue
-                if attempt == 0:
-                    time.sleep(0.6)
-                    continue
-                raise RuntimeError(f"Dhan live price failed: {last_err}")
-
-            if isinstance(res, dict) and res.get("status") == "success":
-                body = res.get("data") or {}
-                quotes = (body.get("data", body) or {}).get(segment) or {}
-                out: dict[int, float] = {}
-                for k, v in quotes.items():
-                    if not isinstance(v, dict):
-                        continue
-                    raw_ltp = v.get("last_price") if v.get("last_price") is not None else v.get("LTP")
-                    if raw_ltp is not None:
-                        val = float(raw_ltp)
-                        if val > 0:
-                            out[int(k)] = val
-                return out
-
-            last_err = dhan_error(res)
-            if _is_rate_limit_error(last_err):
-                self._trip_backoff(2.0)
+        self._wait("quote")
+        res = self.api.ticker_data({segment: [int(i) for i in ids]})
+        if res.get("status") != "success":
+            raise RuntimeError(f"Dhan live price failed: {dhan_error(res)}")
+        body = res.get("data") or {}
+        quotes = (body.get("data", body) or {}).get(segment) or {}
+        out: dict[int, float] = {}
+        for k, v in quotes.items():
+            if not isinstance(v, dict):
                 continue
-            if attempt == 0:
-                time.sleep(0.6)
-
-        raise RuntimeError(f"Dhan live price failed: {last_err}")
+            raw_ltp = v.get("last_price") if v.get("last_price") is not None else v.get("LTP")
+            if raw_ltp is not None:
+                val = float(raw_ltp)
+                if val > 0:
+                    out[int(k)] = val
+        return out
 
 
 def merge(old, new: Candle) -> Candle:
@@ -1395,7 +1319,7 @@ class DayFeed:
         rows = list(near.sort_values(["strike", "side"]).itertuples())
         asked = now_ist()
         fatal_err = None
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=4) as pool:
             futures = {pool.submit(self._fetch_one_strike, r, since, asked): f"{int(r.strike)} {r.side}" for r in rows}
             for fut in as_completed(futures):
                 label = futures[fut]
@@ -1575,7 +1499,7 @@ class LiveRefreshWorker:
                     queue = sorted(ids_snapshot, key=self.feed._distance)
                     done_minute = minute
                 if live_now and time.monotonic() >= next_quote:
-                    next_quote = time.monotonic() + 1.5
+                    next_quote = time.monotonic() + 1.0
                     self.feed._update_prices()
                 if live_now and queue:
                     self.feed._update_candles(queue.pop(0))
@@ -1598,12 +1522,8 @@ class LiveRefreshWorker:
                     self.snapshot["updated_at"] = now
                     self.snapshot["error"] = ""
             except Exception as e:
-                err_txt = str(e)
-                if _is_rate_limit_error(err_txt):
-                    queue.clear()
-                    next_quote = max(next_quote, time.monotonic() + 2.0)
                 with self._lock:
-                    self.snapshot["error"] = err_txt
+                    self.snapshot["error"] = str(e)
             self._stop.wait(1.0)
 
     def _dispatch_real_orders(self, trades: list, proxy_url: str, use_super_order: bool, max_daily: int = MAX_TRADES_PER_DAY):
