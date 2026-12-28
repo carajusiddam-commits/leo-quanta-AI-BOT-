@@ -1212,7 +1212,7 @@ def request_clock(client_id: str, access_token: str) -> dict:
 
 
 class DhanData:
-    GAP = {"data": 0.30, "quote": 1.35}
+    GAP = {"data": 0.25, "quote": 1.35}
 
     def __init__(self, client_id: str, access_token: str):
         self.api = dhanhq(DhanContext(client_id, access_token))
@@ -1233,13 +1233,13 @@ class DhanData:
                         return
             time.sleep(sleep_for)
 
-    def _trip_backoff(self, seconds: float = 2.5):
+    def _trip_backoff(self, seconds: float = 2.0):
         with self._clock["lock"]:
             self._clock["backoff_until"] = max(self._clock["backoff_until"], time.monotonic() + seconds)
 
     def candles(self, security_id, segment: str, instrument: str, first: date, last: date) -> list:
         error = ""
-        for attempt in range(3):
+        for attempt in range(2):
             self._wait("data")
             try:
                 res = self.api.intraday_minute_data(
@@ -1252,10 +1252,10 @@ class DhanData:
             except Exception as e:
                 error = str(e)
                 if _is_rate_limit_error(error):
-                    self._trip_backoff(2.0 * (attempt + 1))
+                    self._trip_backoff(1.5 * (attempt + 1))
                     continue
-                if attempt < 2:
-                    time.sleep(0.5 * (attempt + 1))
+                if attempt == 0:
+                    time.sleep(0.35)
                     continue
                 raise RuntimeError(f"Dhan candle data failed: {error}")
 
@@ -1266,10 +1266,10 @@ class DhanData:
             if any(code in error.upper() for code in ("DH-901", "DH-902", "807")):
                 break
             if _is_rate_limit_error(error):
-                self._trip_backoff(2.0 * (attempt + 1))
+                self._trip_backoff(1.5 * (attempt + 1))
                 continue
-            if attempt < 2:
-                time.sleep(0.5 * (attempt + 1))
+            if attempt == 0:
+                time.sleep(0.35)
         raise RuntimeError(f"Dhan candle data failed: {error}")
 
     def prices(self, segment: str, ids: list) -> dict:
@@ -1374,9 +1374,11 @@ class DayFeed:
         prev, today = split_days(bars, self.day)
         return label, int(row.id), row.side, prev, today, asked.replace(second=0, microsecond=0)
 
-    def load(self, contracts: pd.DataFrame):
+    def load(self, contracts: pd.DataFrame, progress_cb: Callable[[int, int, str], None] | None = None):
         info = INDEXES[self.index]
-        since = self.day - timedelta(days=7)
+        since = self.day - timedelta(days=3)
+        if progress_cb:
+            progress_cb(0, 1, f"Fetching {self.index} spot candles...")
         spot = [c for c in self.data.candles(info["id"], "IDX_I", "INDEX", since, self.day) if c.time.date() == self.day]
         if not spot:
             raise RuntimeError(f"No {self.index} candles for {self.day:%d %b %Y} yet. It may be a market holiday.")
@@ -1396,12 +1398,17 @@ class DayFeed:
         self.lot_size = int(near["lot"].iloc[0])
 
         rows = list(near.sort_values(["strike", "side"]).itertuples())
+        total = max(1, len(rows))
+        done = 0
         asked = now_ist()
         fatal_err = None
+        if progress_cb:
+            progress_cb(0, total, f"Loading 0/{total} {self.index} CE/PE strikes...")
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = {pool.submit(self._fetch_one_strike, r, since, asked): f"{int(r.strike)} {r.side}" for r in rows}
             for fut in as_completed(futures):
                 label = futures[fut]
+                done += 1
                 try:
                     lbl, sid, side, prev, today, f_to = fut.result()
                     with self._lock:
@@ -1416,6 +1423,8 @@ class DayFeed:
                         fatal_err = e
                     with self._lock:
                         self.failed.append(f"{label}: {e}")
+                if progress_cb:
+                    progress_cb(done, total, f"Loaded {done}/{total} strikes ({label})...")
 
         if fatal_err is not None and not any(self.minute.values()):
             raise fatal_err
@@ -1871,7 +1880,7 @@ with st.sidebar:
     with st.expander("🎯 Price Range & TrueIP Proxy", expanded=(nav_choice == "Scanner & Proxy")):
         price_min = st.number_input("Min option price (₹)", value=110, step=10)
         price_max = st.number_input("Max option price (₹)", value=210, step=10)
-        each_side = st.slider("Strikes searched each side", 4, 20, 8, on_change=on_scan_param_change)
+        each_side = st.slider("Strikes searched each side", 3, 20, 8, on_change=on_scan_param_change)
         proxy_in = st.text_input(
             "TrueIP Proxy URL (IPv6)",
             value=st.session_state["trueip_proxy_url"],
@@ -2116,18 +2125,24 @@ def render_dashboard():
                 st.rerun()
             return
         st.session_state["is_loading_feed"] = True
+        prog_bar = st.progress(0.0, text=f"Loading {index_choice} CE & PE strikes...")
         try:
-            with st.spinner(f"Loading {index_choice} CE & PE candles ({each_side * 2 + 1} strikes/side)..."):
-                drop_feed()
-                feed = DayFeed(
-                    DhanData(dhan_client_id, dhan_access_token),
-                    index_choice,
-                    scan_date,
-                    each_side,
-                    expiry_choice,
-                )
-                feed.load(load_contracts(index_choice))
+            drop_feed()
+            feed = DayFeed(
+                DhanData(dhan_client_id, dhan_access_token),
+                index_choice,
+                scan_date,
+                each_side,
+                expiry_choice,
+            )
+
+            def _on_progress(done_n: int, tot_n: int, msg_txt: str):
+                pct = min(1.0, max(0.0, done_n / max(1, tot_n)))
+                prog_bar.progress(pct, text=msg_txt)
+
+            feed.load(load_contracts(index_choice), progress_cb=_on_progress)
         except Exception as e:
+            prog_bar.empty()
             err_str = str(e)
             if is_token_error_text(err_str):
                 msg = f"⏰ Dhan Token Expired / Invalid: {err_str}. Generate a new token on Dhan Web and update it in the sidebar."
@@ -2140,6 +2155,7 @@ def render_dashboard():
             st.session_state["last_tick"] = now
             st.session_state["is_loading_feed"] = False
             return
+        prog_bar.empty()
         st.session_state["is_loading_feed"] = False
         st.session_state["feed"], st.session_state["feed_signature"] = feed, signature
 
