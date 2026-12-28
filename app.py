@@ -1386,8 +1386,11 @@ class DayFeed:
         self.expiry = self.wanted_expiry if self.wanted_expiry in later else default_expiry(later, self.day)
         step = info["step"]
         atm = round(spot[0].open / step) * step
-        near = contracts[(contracts["expiry"] == self.expiry) & (contracts["strike"] % step == 0)
-                         & contracts["strike"].between(atm - self.each_side * step, atm + self.each_side * step)]
+        near = contracts[
+            (contracts["expiry"] == self.expiry)
+            & (contracts["strike"] % step == 0)
+            & contracts["strike"].between(atm - self.each_side * step, atm + self.each_side * step)
+        ]
         if near.empty:
             raise RuntimeError(f"No {self.index} strikes near {atm} for expiry {self.expiry:%d %b %Y}.")
         self.lot_size = int(near["lot"].iloc[0])
@@ -1401,21 +1404,24 @@ class DayFeed:
                 label = futures[fut]
                 try:
                     lbl, sid, side, prev, today, f_to = fut.result()
-                    self.ids[lbl], self.sides[lbl], self.prev[lbl] = sid, side, prev
-                    self.minute[lbl] = {c.time: c for c in today}
-                    self.final_to[lbl] = f_to
-                    if today:
-                        self.price[lbl] = today[-1].close
+                    with self._lock:
+                        self.ids[lbl], self.sides[lbl], self.prev[lbl] = sid, side, prev
+                        self.minute[lbl] = {c.time: c for c in today}
+                        self.final_to[lbl] = f_to
+                        if today:
+                            self.price[lbl] = today[-1].close
                 except Exception as e:
                     err_txt = str(e)
                     if is_token_error_text(err_txt):
                         fatal_err = e
-                    self.failed.append(f"{label}: {e}")
+                    with self._lock:
+                        self.failed.append(f"{label}: {e}")
 
         if fatal_err is not None and not any(self.minute.values()):
             raise fatal_err
         if not any(self.minute.values()):
-            raise RuntimeError("Dhan returned no option candles for this date.")
+            sample_err = self.failed[0] if self.failed else "No candle rows returned."
+            raise RuntimeError(f"Dhan returned no option candles for this date. ({sample_err})")
         self.updated_at = now_ist()
 
     def set_range(self, price_min: float, price_max: float, live: bool):
@@ -1791,6 +1797,7 @@ def drop_feed():
 
 def on_scan_param_change():
     st.session_state.pop("scan_failed", None)
+    st.session_state["is_loading_feed"] = False
     drop_feed()
 
 
@@ -1864,7 +1871,7 @@ with st.sidebar:
     with st.expander("🎯 Price Range & TrueIP Proxy", expanded=(nav_choice == "Scanner & Proxy")):
         price_min = st.number_input("Min option price (₹)", value=110, step=10)
         price_max = st.number_input("Max option price (₹)", value=210, step=10)
-        each_side = st.slider("Strikes searched each side", 6, 20, 12, on_change=on_scan_param_change)
+        each_side = st.slider("Strikes searched each side", 4, 20, 8, on_change=on_scan_param_change)
         proxy_in = st.text_input(
             "TrueIP Proxy URL (IPv6)",
             value=st.session_state["trueip_proxy_url"],
@@ -1991,6 +1998,8 @@ def is_live() -> bool:
 
 
 def refresh_interval() -> int | None:
+    if st.session_state.get("is_loading_feed"):
+        return None
     if is_live() or bool(st.session_state.get("always_auto_refresh", True)):
         return int(st.session_state.get("sb_refresh_sec", 1))
     return None
@@ -2099,24 +2108,39 @@ def render_dashboard():
 
     if feed is None or st.session_state.get("feed_signature") != signature:
         failed = st.session_state.get("scan_failed")
-        if failed and failed[0] == signature and time.time() - failed[1] < 10:
+        if failed and failed[0] == signature and time.time() - failed[1] < 8:
             st.session_state["last_tick"] = now
-            st.error(failed[2] + " Retrying shortly.")
+            st.error(failed[2])
+            if st.button("Retry Now", key="lq_retry_load"):
+                st.session_state.pop("scan_failed", None)
+                st.rerun()
             return
+        st.session_state["is_loading_feed"] = True
         try:
-            with st.spinner("Fast-loading candles across CE and PE strikes..."):
+            with st.spinner(f"Loading {index_choice} CE & PE candles ({each_side * 2 + 1} strikes/side)..."):
                 drop_feed()
-                feed = DayFeed(DhanData(dhan_client_id, dhan_access_token), index_choice, scan_date, each_side, expiry_choice)
+                feed = DayFeed(
+                    DhanData(dhan_client_id, dhan_access_token),
+                    index_choice,
+                    scan_date,
+                    each_side,
+                    expiry_choice,
+                )
                 feed.load(load_contracts(index_choice))
         except Exception as e:
             err_str = str(e)
             if is_token_error_text(err_str):
-                st.error(f"⏰ Dhan Token Expired / Invalid: {err_str}. Generate a new token on Dhan Web and update it in the sidebar.")
+                msg = f"⏰ Dhan Token Expired / Invalid: {err_str}. Generate a new token on Dhan Web and update it in the sidebar."
+            elif _is_rate_limit_error(err_str):
+                msg = f"⏳ Dhan Rate Limit (DH-904): {err_str}. Lower 'Strikes searched each side' or click Retry Now."
             else:
-                st.error(err_str)
-            st.session_state["scan_failed"] = (signature, time.time(), err_str)
+                msg = f"Candle load failed: {err_str}"
+            st.error(msg)
+            st.session_state["scan_failed"] = (signature, time.time(), msg)
             st.session_state["last_tick"] = now
+            st.session_state["is_loading_feed"] = False
             return
+        st.session_state["is_loading_feed"] = False
         st.session_state["feed"], st.session_state["feed_signature"] = feed, signature
 
     live = is_live()
