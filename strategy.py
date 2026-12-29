@@ -1,7 +1,7 @@
 """LEO QUANTA strategy rules (synced with Pine Script v6 BUSINESSMAN — Smart Levels).
 
-A candle is (time "HH:MM", open, high, low, close). The same engine reads closed
-candles (past day) and the still-forming candle (live market, many times a minute).
+Enforces lower-level-only entries, full rule validation, and multi-strike support
+for any strike that satisfies all conditions at a lower level.
 """
 from dataclasses import dataclass
 
@@ -32,6 +32,12 @@ class Settings:
     price_min: float = 110.0
     price_max: float = 210.0
     mintick: float = 0.05
+
+    # Lower-level & session guards
+    require_lower_level: bool = True
+    allow_gap_above_lower_high: bool = False
+    use_entry_cutoff: bool = False
+    entry_cutoff_time: str = "10:30"
 
 
 def is_valid_hammer(o: float, h: float, l: float, c: float, cfg: Settings) -> bool:
@@ -155,18 +161,43 @@ class StrikeEngine:
         if self.time is None:
             return
         cfg = self.cfg
-        if (not self.trade and not self.confirmed and self.low_index is not None
-                and self.index - self.low_index >= cfg.max_wait_candles):
+        if (
+            not self.trade
+            and not self.confirmed
+            and self.low_index is not None
+            and self.index - self.low_index >= cfg.max_wait_candles
+        ):
             self.confirmed = True
             self.low_high = None
             if self.entry_count == 0:
                 self.cooldown = 0
                 self.sl_cooldown_level = None
 
+    def _is_lower_level_valid(self, opens_above_lower_high: bool) -> bool:
+        cfg = self.cfg
+        if not cfg.require_lower_level:
+            return True
+        if self.day_low is None or self.low_high is None or self.base_low is None:
+            return False
+        if self.day_low > self.base_low + EPS:
+            return False
+        if opens_above_lower_high and not cfg.allow_gap_above_lower_high:
+            return False
+        return True
+
     def _check_entry(self, t, o, h, l, c):
         cfg = self.cfg
-        if self.trade or self.confirmed or self.day_low is None or self.low_high is None or self.low_index is None:
+        if cfg.use_entry_cutoff and t > cfg.entry_cutoff_time:
             return
+        if (
+            self.trade
+            or self.confirmed
+            or self.day_low is None
+            or self.low_high is None
+            or self.low_index is None
+        ):
+            return
+
         bars_since_low = self.index - self.low_index
         if not (1 <= bars_since_low <= cfg.max_wait_candles):
             return
@@ -188,13 +219,16 @@ class StrikeEngine:
         if cfg.require_green and not (c > o):
             return
 
-        # Rule 3: 50% extension rule above lower candle high (bypassed if candle opens above lower candle high)
+        opens_above_lower_high = o > self.low_high + EPS
+        if not self._is_lower_level_valid(opens_above_lower_high):
+            return
+
+        # Rule 3: 50% extension rule above lower candle high
         lc_range = max(0.0, self.low_high - self.day_low)
         half_ext_level = self.low_high + 0.5 * lc_range
-        opens_above_lower_high = o > self.low_high + EPS
         passes_50_pct = (
             not cfg.use_fifty_pct_rule
-            or opens_above_lower_high
+            or (opens_above_lower_high and cfg.allow_gap_above_lower_high)
             or (h >= half_ext_level - EPS)
         )
 
@@ -227,7 +261,7 @@ class StrikeEngine:
         self.trade = {
             "Strike": self.label,
             "Type": self.side,
-            "Mode": "50% Ext / Gap" if not opens_above_lower_high else "Gap Open Break",
+            "Mode": "50% Ext / Break" if not opens_above_lower_high else "Gap Open Break",
             "Entry Time": t,
             "Entry": cand_entry,
             "SL": cand_sl,
@@ -240,6 +274,18 @@ class StrikeEngine:
         self.confirmed = True
         self.entry_count += 1
         self.just_entered = True
+
+    def _close(self, exit_time: str, status: str, exit_price: float):
+        trade = self.trade
+        if not trade:
+            return
+        self.closed.append({
+            **trade,
+            "Exit Time": exit_time,
+            "Status": status,
+            "P&L (₹)": round((exit_price - trade["Entry"]) * trade["Qty"]),
+        })
+        self.trade = None
 
     def _check_exit(self, bar, live):
         t, _, h, l, c = bar
@@ -293,17 +339,24 @@ class StrikeEngine:
                 "Status": "OPEN" if live else "OPEN AT EOD",
                 "P&L (₹)": running,
             })
-        return [{k: (round(v, 2) if isinstance(v, float) else v) for k, v in r.items() if k != "max_high"} for r in rows]
+        return [
+            {k: (round(v, 2) if isinstance(v, float) else v) for k, v in r.items() if k != "max_high"}
+            for r in rows
+        ]
 
 
 def step(engines, bars, taken, live=False):
+    """Evaluates all strikes that have bars; allows multiple strikes if each meets
+    all lower-level and strategy conditions.
+    """
     for engine in engines:
         engine.just_entered = False
         if engine.label in bars:
             engine.update(bars[engine.label], live)
+
     new = sorted((e for e in engines if e.just_entered), key=lambda e: e.trade["Entry"] - e.trade["SL"])
     for engine in new:
-        key = (engine.side, engine.trade["Entry Time"])
+        key = (engine.label, engine.side, engine.trade["Entry Time"])
         if key in taken:
             engine.reject()
         else:
