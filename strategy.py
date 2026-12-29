@@ -1,7 +1,7 @@
 """LEO QUANTA strategy rules (synced with Pine Script v6 BUSINESSMAN — Smart Levels).
 
-Enforces lower-level-only entries, full rule validation, and multi-strike support
-for any strike that satisfies all conditions at a lower level.
+A candle is (time "HH:MM", open, high, low, close). The same engine reads closed
+candles (past day) and the still-forming candle (live market, many times a minute).
 """
 from dataclasses import dataclass
 
@@ -33,11 +33,16 @@ class Settings:
     price_max: float = 210.0
     mintick: float = 0.05
 
-    # Lower-level & session guards
+    # Lower-level, next-candle, session cutoff, and trailing settings
     require_lower_level: bool = True
+    next_candle_only: bool = True
+    entry_at_lower_high: bool = False
     allow_gap_above_lower_high: bool = False
     use_entry_cutoff: bool = False
     entry_cutoff_time: str = "10:30"
+    trailing_enabled: bool = False
+    trail_trigger_pnl: float = 7500.0
+    trail_lock_pnl: float = 1500.0
 
 
 def is_valid_hammer(o: float, h: float, l: float, c: float, cfg: Settings) -> bool:
@@ -161,11 +166,12 @@ class StrikeEngine:
         if self.time is None:
             return
         cfg = self.cfg
+        max_bars = 1 if cfg.next_candle_only else cfg.max_wait_candles
         if (
             not self.trade
             and not self.confirmed
             and self.low_index is not None
-            and self.index - self.low_index >= cfg.max_wait_candles
+            and self.index - self.low_index >= max_bars
         ):
             self.confirmed = True
             self.low_high = None
@@ -199,8 +205,12 @@ class StrikeEngine:
             return
 
         bars_since_low = self.index - self.low_index
-        if not (1 <= bars_since_low <= cfg.max_wait_candles):
-            return
+        if cfg.next_candle_only:
+            if bars_since_low != 1:
+                return
+        else:
+            if not (1 <= bars_since_low <= cfg.max_wait_candles):
+                return
 
         # Rule 4: Strict cooling period skip ONLY on valid lower-wick hammer + immediate next candle above lower candle
         hammer_next_above = (
@@ -236,11 +246,12 @@ class StrikeEngine:
         if not entry_cond:
             return
 
-        cand_entry = h
+        cand_entry = (self.low_high + cfg.mintick) if cfg.entry_at_lower_high else h
         if not (cfg.price_min <= cand_entry <= cfg.price_max):
             return
 
         # Rule 1: SL strictly below Entry; Rule 2: Price-tier SL point cap
+        # Entry and SL are fixed on the trade and never mutated by trailing
         pct_sl = cand_entry * (1.0 - cfg.sl_pct_below_entry / 100.0)
         cand_sl = min(
             cand_entry - cfg.mintick,
@@ -261,10 +272,11 @@ class StrikeEngine:
         self.trade = {
             "Strike": self.label,
             "Type": self.side,
-            "Mode": "50% Ext / Break" if not opens_above_lower_high else "Gap Open Break",
+            "Mode": "Next Candle Break" if cfg.next_candle_only else "50% Ext / Break",
             "Entry Time": t,
-            "Entry": cand_entry,
-            "SL": cand_sl,
+            "Entry": cand_entry,          # Fixed entry price (never changed)
+            "SL": cand_sl,                # Fixed SL price (never changed even when trailing)
+            "Trail SL": None,             # Separate trailing stop level when trailing is enabled
             "Target": target,
             "Lots": lots,
             "Qty": qty,
@@ -290,22 +302,34 @@ class StrikeEngine:
     def _check_exit(self, bar, live):
         t, _, h, l, c = bar
         trade = self.trade
+        cfg = self.cfg
         if t == trade["Entry Time"]:
             if not live:
                 return
             h = l = c
         trade["max_high"] = max(trade["max_high"], h)
 
+        # Update separate Trail SL if enabled without ever altering fixed Entry or SL
+        if cfg.trailing_enabled and trade["Qty"] > 0:
+            unrealized_max = (trade["max_high"] - trade["Entry"]) * trade["Qty"]
+            if unrealized_max >= cfg.trail_trigger_pnl - EPS:
+                locked_sl = trade["Entry"] + (cfg.trail_lock_pnl / trade["Qty"])
+                prev_trail = trade["Trail SL"]
+                trade["Trail SL"] = locked_sl if prev_trail is None else max(prev_trail, locked_sl)
+
         if h >= trade["Target"] - EPS:
             self._close(t, "TARGET HIT", trade["Target"])
-            self.cooldown = self.cfg.cooldown_candles
+            self.cooldown = cfg.cooldown_candles
+        elif trade["Trail SL"] is not None and l <= trade["Trail SL"] + EPS:
+            self._close(t, "TRAIL HIT", trade["Trail SL"])
+            self.cooldown = cfg.cooldown_candles
         elif l <= trade["SL"] + EPS:
             move_pct = (trade["max_high"] - trade["Entry"]) / trade["Entry"] * 100.0
-            weak_hidden = self.cfg.auto_hide_weak_entry and (move_pct < self.cfg.weak_move_pct - EPS)
+            weak_hidden = cfg.auto_hide_weak_entry and (move_pct < cfg.weak_move_pct - EPS)
             self.trade = None
             self.cooldown = 0
-            if move_pct >= self.cfg.weak_move_pct - EPS:
-                self.sl_cooldown_level = trade["SL"] * (1.0 - self.cfg.sl_cooldown_pct / 100.0)
+            if move_pct >= cfg.weak_move_pct - EPS:
+                self.sl_cooldown_level = trade["SL"] * (1.0 - cfg.sl_cooldown_pct / 100.0)
             else:
                 self.sl_cooldown_level = None
 
