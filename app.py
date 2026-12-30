@@ -673,7 +673,7 @@ st.markdown(
     .mode-card.paper-active { border-color: #7DD3FC; background: #F0F9FF; }
     .mode-card.real-active  { border-color: #6EE7B7; background: #ECFDF5; }
 
-    /* Soft Tinted Top Capital + Live P&L Row (4 cards) */
+    /* Soft Tinted Top Capital + Day Extremes + Live P&L Row (4 cards) */
     .cap-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 10px 0 12px 0; }
     @media (max-width: 1150px) { .cap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     .cap-card { border-radius: 14px; padding: 13px 15px; background: #FFFFFF; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
@@ -1976,18 +1976,39 @@ if active_mode == "REAL":
 @st.fragment(run_every=refresh_interval())
 def render_dashboard():
     funds = fund_limits(dhan_client_id, dhan_access_token) or (0.0, 0.0, 0.0)
-    total_pnl = float(st.session_state.get("single_source_pnl", 0.0))
-    pnl_color_cls = "val-green" if total_pnl >= 0 else "val-red"
+    cap_slot = st.empty()
 
-    st.markdown(
-        f"""<div class="cap-grid">
-        <div class="cap-card tint-green"><div class="cap-icon ic-green">👛</div><div><div class="cap-label">Available Capital (Dhan)</div><div class="cap-value val-green">₹{funds[0]:,.2f}</div></div></div>
-        <div class="cap-card tint-amber"><div class="cap-icon ic-amber">🥞</div><div><div class="cap-label">Margin Utilized</div><div class="cap-value val-yellow">₹{funds[1]:,.2f}</div></div></div>
-        <div class="cap-card tint-blue"><div class="cap-icon ic-blue">🛡️</div><div><div class="cap-label">Start-of-Day Limit</div><div class="cap-value val-blue">₹{funds[2]:,.2f}</div></div></div>
-        <div class="cap-card tint-violet"><div class="cap-icon ic-violet">📈</div><div><div class="cap-label">Total P&amp;L (Live)</div><div class="cap-value {pnl_color_cls}">₹{total_pnl:,.0f}</div></div></div>
-        </div>""",
-        unsafe_allow_html=True,
-    )
+    def _render_cap_grid(live_total_pnl: float):
+        day_key = scan_date.isoformat()
+        high_map = st.session_state.setdefault("day_high_pnl_by_date", {})
+        low_map = st.session_state.setdefault("day_low_pnl_by_date", {})
+
+        if day_key not in high_map:
+            high_map[day_key] = max(0.0, live_total_pnl)
+        else:
+            high_map[day_key] = max(high_map[day_key], live_total_pnl)
+
+        if day_key not in low_map:
+            low_map[day_key] = min(0.0, live_total_pnl)
+        else:
+            low_map[day_key] = min(low_map[day_key], live_total_pnl)
+
+        day_high = float(high_map[day_key])
+        day_low = float(low_map[day_key])
+        pnl_color_cls = "val-green" if live_total_pnl >= 0 else "val-red"
+        low_color_cls = "val-red" if day_low < 0 else "val-blue"
+
+        cap_slot.markdown(
+            f"""<div class="cap-grid">
+            <div class="cap-card tint-green"><div class="cap-icon ic-green">👛</div><div><div class="cap-label">Available Capital (Dhan)</div><div class="cap-value val-green">₹{funds[0]:,.2f}</div></div></div>
+            <div class="cap-card tint-green"><div class="cap-icon ic-green">🚀</div><div><div class="cap-label">Today Highest Profit</div><div class="cap-value val-green">{format_inr_signed(day_high)}</div></div></div>
+            <div class="cap-card tint-amber"><div class="cap-icon ic-amber">📉</div><div><div class="cap-label">Today Highest Loss</div><div class="cap-value {low_color_cls}">{format_inr_signed(day_low)}</div></div></div>
+            <div class="cap-card tint-violet"><div class="cap-icon ic-violet">📈</div><div><div class="cap-label">Total P&amp;L (Live)</div><div class="cap-value {pnl_color_cls}">{format_inr_signed(live_total_pnl)}</div></div></div>
+            </div>""",
+            unsafe_allow_html=True,
+        )
+
+    _render_cap_grid(float(st.session_state.get("single_source_pnl", 0.0)))
 
     now = now_ist()
     if scan_date.weekday() >= 5:
@@ -2091,6 +2112,7 @@ def render_dashboard():
     o_cnt = int((status_col == "OPEN").sum())
     computed_total_pnl = float(trades["P&L (₹)"].sum()) if not trades.empty else 0.0
     st.session_state["single_source_pnl"] = computed_total_pnl
+    _render_cap_grid(computed_total_pnl)
     win = t_cnt / (t_cnt + s_cnt) * 100 if t_cnt + s_cnt else 0.0
 
     st.markdown(
