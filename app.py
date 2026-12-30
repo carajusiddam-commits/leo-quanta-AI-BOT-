@@ -1971,27 +1971,63 @@ if active_mode == "REAL":
 
 
 # =============================================================================
-# 7. DASHBOARD PANEL (Instant date updates + always-on clock & auto-refresh)
+# 7. INTRADAY P&L PEAK / TROUGH HELPER (Tracks unbooked + booked highs/lows)
+# =============================================================================
+def compute_intraday_pnl_extremes(day_trades: list, view: dict, live_total_pnl: float) -> tuple[float, float]:
+    """Calculates the highest unrealized+realized profit and deepest loss reached during the day."""
+    times: set[datetime] = set()
+    for t in day_trades:
+        if t.strike in view:
+            for c in view[t.strike][2]:
+                times.add(c.time)
+
+    if not times:
+        return max(0.0, live_total_pnl), min(0.0, live_total_pnl)
+
+    bar_lookup = {
+        label: {c.time: c for c in bars}
+        for label, (_, _, bars, _) in view.items()
+    }
+
+    day_high = max(0.0, live_total_pnl)
+    day_low = min(0.0, live_total_pnl)
+
+    for ts in sorted(times):
+        booked_so_far = 0.0
+        open_high_pnl = 0.0
+        open_low_pnl = 0.0
+        for t in day_trades:
+            if t.exit_time is not None and ts >= t.exit_time:
+                booked_so_far += t.pnl
+            elif t.entry_time <= ts:
+                c = bar_lookup.get(t.strike, {}).get(ts)
+                if c is not None:
+                    open_high_pnl += (c.high - t.entry) * t.qty
+                    open_low_pnl += (c.low - t.entry) * t.qty
+        day_high = max(day_high, booked_so_far + open_high_pnl)
+        day_low = min(day_low, booked_so_far + open_low_pnl)
+
+    return day_high, day_low
+
+
+# =============================================================================
+# 8. DASHBOARD PANEL (Instant date updates + always-on clock & auto-refresh)
 # =============================================================================
 @st.fragment(run_every=refresh_interval())
 def render_dashboard():
     funds = fund_limits(dhan_client_id, dhan_access_token) or (0.0, 0.0, 0.0)
     cap_slot = st.empty()
 
-    def _render_cap_grid(live_total_pnl: float):
+    def _render_cap_grid(live_total_pnl: float, seen_high: float | None = None, seen_low: float | None = None):
         day_key = scan_date.isoformat()
         high_map = st.session_state.setdefault("day_high_pnl_by_date", {})
         low_map = st.session_state.setdefault("day_low_pnl_by_date", {})
 
-        if day_key not in high_map:
-            high_map[day_key] = max(0.0, live_total_pnl)
-        else:
-            high_map[day_key] = max(high_map[day_key], live_total_pnl)
+        cand_high = max(0.0, live_total_pnl, seen_high or 0.0)
+        cand_low = min(0.0, live_total_pnl, seen_low or 0.0)
 
-        if day_key not in low_map:
-            low_map[day_key] = min(0.0, live_total_pnl)
-        else:
-            low_map[day_key] = min(low_map[day_key], live_total_pnl)
+        high_map[day_key] = max(high_map.get(day_key, 0.0), cand_high)
+        low_map[day_key] = min(low_map.get(day_key, 0.0), cand_low)
 
         day_high = float(high_map[day_key])
         day_low = float(low_map[day_key])
@@ -2112,7 +2148,8 @@ def render_dashboard():
     o_cnt = int((status_col == "OPEN").sum())
     computed_total_pnl = float(trades["P&L (₹)"].sum()) if not trades.empty else 0.0
     st.session_state["single_source_pnl"] = computed_total_pnl
-    _render_cap_grid(computed_total_pnl)
+    calc_high, calc_low = compute_intraday_pnl_extremes(day_trades, view, computed_total_pnl)
+    _render_cap_grid(computed_total_pnl, calc_high, calc_low)
     win = t_cnt / (t_cnt + s_cnt) * 100 if t_cnt + s_cnt else 0.0
 
     st.markdown(
