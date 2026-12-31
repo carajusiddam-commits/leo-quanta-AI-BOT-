@@ -42,6 +42,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 DEFAULT_TRUEIP_PROXY = "http://u1587_7f881963:ywlbWyRzOvlS4Jq8@ipv6-mumbai.trueip.in:11587"
 MAX_TRADES_PER_DAY = 10
 MAX_CONSECUTIVE_SAME_SIDE = 5
+MAX_SIDE_SL_HITS = 5
 DEFAULT_TRAIL_TRIGGER_PROFIT = 7500.0
 DEFAULT_TRAIL_LOCK_PROFIT = 1500.0
 
@@ -779,6 +780,7 @@ class Rules:
     auto_hide_weak_entry: bool = True
     max_trades_per_day: int = MAX_TRADES_PER_DAY
     max_consecutive_same_side: int = MAX_CONSECUTIVE_SAME_SIDE
+    max_side_sl_hits: int = MAX_SIDE_SL_HITS
     price_min: float = 110.0
     price_max: float = 210.0
     mintick: float = 0.05
@@ -1045,6 +1047,35 @@ def apply_consecutive_side_cap(ordered_trades: list, max_same_side: int) -> list
     return accepted
 
 
+def apply_side_sl_block(chronological_trades: list, max_side_sl_hits: int) -> list:
+    """Blocks new entries on a side (CE or PE) once that side has hit SL `max_side_sl_hits` times."""
+    limit = int(max_side_sl_hits)
+    if limit <= 0:
+        return []
+    sl_hits_by_side: dict[str, int] = {}
+    blocked_sides: set[str] = set()
+    active_sl_exits: list[tuple[datetime, str]] = []
+    accepted: list[Trade] = []
+
+    for t in chronological_trades:
+        side = (t.side or "").upper()
+        while active_sl_exits and active_sl_exits[0][0] <= t.entry_time:
+            _, exited_side = active_sl_exits.pop(0)
+            sl_hits_by_side[exited_side] = sl_hits_by_side.get(exited_side, 0) + 1
+            if sl_hits_by_side[exited_side] >= limit:
+                blocked_sides.add(exited_side)
+
+        if side in blocked_sides:
+            continue
+
+        accepted.append(t)
+        if t.status == "SL HIT" and t.exit_time is not None:
+            active_sl_exits.append((t.exit_time, side))
+            active_sl_exits.sort(key=lambda item: item[0])
+
+    return accepted
+
+
 def scan_day(strikes: dict, rules: Rules) -> list:
     found = []
     for label, (side, prev_day, candles, unfinished_from) in strikes.items():
@@ -1056,8 +1087,10 @@ def scan_day(strikes: dict, rules: Rules) -> list:
     ordered = sorted(best.values(), key=lambda t: (t.entry_time, t.side))
     max_same_side = int(getattr(rules, "max_consecutive_same_side", MAX_CONSECUTIVE_SAME_SIDE))
     side_filtered = apply_consecutive_side_cap(ordered, max_same_side)
+    max_side_sl = int(getattr(rules, "max_side_sl_hits", MAX_SIDE_SL_HITS))
+    sl_filtered = apply_side_sl_block(side_filtered, max_side_sl)
     max_daily = max(0, int(getattr(rules, "max_trades_per_day", MAX_TRADES_PER_DAY)))
-    return side_filtered[:max_daily]
+    return sl_filtered[:max_daily]
 
 
 # =============================================================================
@@ -1201,7 +1234,7 @@ def request_clock(client_id: str) -> dict:
 
 
 class DhanData:
-    GAP = {"data": 0.20, "quote": 1.0}
+    GAP = {"data": 0.12, "quote": 0.25}
 
     def __init__(self, client_id: str, access_token: str, real_trade: bool = False):
         self.api = dhanhq(DhanContext(client_id, access_token))
@@ -1209,7 +1242,7 @@ class DhanData:
         self.real_trade = real_trade
 
     def _wait(self, kind: str):
-        gap = (0.35 if kind == "quote" else 0.12) if self.real_trade else self.GAP[kind]
+        gap = (0.20 if kind == "quote" else 0.08) if self.real_trade else self.GAP[kind]
         with self._clock["lock"]:
             start = max(time.monotonic(), self._clock[kind])
             self._clock[kind] = start + gap
@@ -1494,13 +1527,13 @@ class LiveRefreshWorker:
             try:
                 cfg = self._safe_cfg()
                 if not cfg:
-                    self._stop.wait(1.0)
+                    self._stop.wait(0.2)
                     continue
 
                 real_active = bool(cfg.get("real_trade_on", False))
                 self.feed.data.real_trade = real_active
-                quote_gap = 0.35 if real_active else 1.0
-                loop_wait = 0.35 if real_active else 1.0
+                quote_gap = 0.25 if real_active else 0.50
+                loop_wait = 0.35 if real_active else 0.20
 
                 if live_now and minute != done_minute and now.second >= 2:
                     with self.feed._lock:
@@ -1836,6 +1869,13 @@ with st.sidebar:
             value=MAX_CONSECUTIVE_SAME_SIDE,
             step=1,
         )
+        max_side_sl_hits = st.number_input(
+            "Max SL Hits Per Side Before Block (CE / PE)",
+            min_value=1,
+            max_value=20,
+            value=MAX_SIDE_SL_HITS,
+            step=1,
+        )
         cooldown_candles = st.number_input("Cooling Period (bars) after Target", min_value=0, value=5)
         sl_cooldown_pct = st.number_input("SL Cooldown Drop %", min_value=0.1, value=5.0, step=0.1)
         weak_move_pct = st.number_input("Min Profit % to Enforce SL Cooldown", min_value=0.0, value=1.0, step=0.1)
@@ -1881,6 +1921,7 @@ rule_values = dict(
     use_fifty_pct_rule=use_fifty_pct_rule,
     max_trades_per_day=int(max_trades_per_day),
     max_consecutive_same_side=int(max_consecutive_same_side),
+    max_side_sl_hits=int(max_side_sl_hits),
     cooldown_candles=int(cooldown_candles),
     sl_cooldown_pct=sl_cooldown_pct,
     weak_move_pct=weak_move_pct,
@@ -1912,7 +1953,7 @@ def refresh_interval() -> float | None:
     if bool(st.session_state.get("real_trade_on", False)):
         return 0.35
     if is_live() or bool(st.session_state.get("always_auto_refresh", True)):
-        return float(min(1, int(st.session_state.get("sb_refresh_sec", 1))))
+        return 0.20
     return None
 
 
