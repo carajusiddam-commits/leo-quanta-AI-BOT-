@@ -1234,7 +1234,7 @@ def request_clock(client_id: str) -> dict:
 
 
 class DhanData:
-    GAP = {"data": 0.12, "quote": 0.25}
+    GAP = {"data": 0.12, "quote": 1.0}
 
     def __init__(self, client_id: str, access_token: str, real_trade: bool = False):
         self.api = dhanhq(DhanContext(client_id, access_token))
@@ -1242,7 +1242,7 @@ class DhanData:
         self.real_trade = real_trade
 
     def _wait(self, kind: str):
-        gap = (0.20 if kind == "quote" else 0.08) if self.real_trade else self.GAP[kind]
+        gap = (1.0 if kind == "quote" else 0.08) if self.real_trade else self.GAP[kind]
         with self._clock["lock"]:
             start = max(time.monotonic(), self._clock[kind])
             self._clock[kind] = start + gap
@@ -1527,13 +1527,13 @@ class LiveRefreshWorker:
             try:
                 cfg = self._safe_cfg()
                 if not cfg:
-                    self._stop.wait(0.2)
+                    self._stop.wait(1.0)
                     continue
 
                 real_active = bool(cfg.get("real_trade_on", False))
                 self.feed.data.real_trade = real_active
-                quote_gap = 0.25 if real_active else 0.50
-                loop_wait = 0.35 if real_active else 0.20
+                quote_gap = 1.0
+                loop_wait = 1.0
 
                 if live_now and minute != done_minute and now.second >= 2:
                     with self.feed._lock:
@@ -1951,9 +1951,9 @@ def is_live() -> bool:
 
 def refresh_interval() -> float | None:
     if bool(st.session_state.get("real_trade_on", False)):
-        return 0.35
+        return 1.0
     if is_live() or bool(st.session_state.get("always_auto_refresh", True)):
-        return 0.20
+        return 1.0
     return None
 
 
