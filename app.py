@@ -1203,14 +1203,16 @@ def request_clock(client_id: str) -> dict:
 class DhanData:
     GAP = {"data": 0.20, "quote": 1.0}
 
-    def __init__(self, client_id: str, access_token: str):
+    def __init__(self, client_id: str, access_token: str, real_trade: bool = False):
         self.api = dhanhq(DhanContext(client_id, access_token))
         self._clock = request_clock(client_id)
+        self.real_trade = real_trade
 
     def _wait(self, kind: str):
+        gap = (0.35 if kind == "quote" else 0.12) if self.real_trade else self.GAP[kind]
         with self._clock["lock"]:
             start = max(time.monotonic(), self._clock[kind])
-            self._clock[kind] = start + self.GAP[kind]
+            self._clock[kind] = start + gap
         time.sleep(max(0.0, start - time.monotonic()))
 
     def candles(self, security_id, segment: str, instrument: str, first: date, last: date) -> list:
@@ -1488,19 +1490,25 @@ class LiveRefreshWorker:
             now = now_ist()
             minute = now.replace(second=0, microsecond=0)
             live_now = self._is_market_live()
+            real_active = False
             try:
                 cfg = self._safe_cfg()
                 if not cfg:
                     self._stop.wait(1.0)
                     continue
 
-                if live_now and minute != done_minute and now.second >= 3:
+                real_active = bool(cfg.get("real_trade_on", False))
+                self.feed.data.real_trade = real_active
+                quote_gap = 0.35 if real_active else 1.0
+                loop_wait = 0.35 if real_active else 1.0
+
+                if live_now and minute != done_minute and now.second >= 2:
                     with self.feed._lock:
                         ids_snapshot = list(self.feed.ids.keys())
                     queue = sorted(ids_snapshot, key=self.feed._distance)
                     done_minute = minute
                 if live_now and time.monotonic() >= next_quote:
-                    next_quote = time.monotonic() + 1.0
+                    next_quote = time.monotonic() + quote_gap
                     self.feed._update_prices()
                 if live_now and queue:
                     self.feed._update_candles(queue.pop(0))
@@ -1508,7 +1516,7 @@ class LiveRefreshWorker:
                 view = self.feed.day_view(cfg["timeframe"])
                 trades = self.scan_fn(view, cfg["rules"])
 
-                if bool(cfg.get("real_trade_on", False)) and live_now:
+                if real_active and live_now:
                     self._dispatch_real_orders(
                         trades,
                         (cfg.get("proxy_url") or "").strip(),
@@ -1525,7 +1533,7 @@ class LiveRefreshWorker:
             except Exception as e:
                 with self._lock:
                     self.snapshot["error"] = str(e)
-            self._stop.wait(1.0)
+            self._stop.wait(loop_wait)
 
     def _dispatch_real_orders(self, trades: list, proxy_url: str, use_super_order: bool, max_daily: int = MAX_TRADES_PER_DAY):
         day_str = self.scan_date.isoformat()
@@ -1900,9 +1908,11 @@ def is_live() -> bool:
     return scan_date == now.date() and now.weekday() < 5 and MARKET_OPEN <= now.time() <= dtime(15, 31)
 
 
-def refresh_interval() -> int | None:
+def refresh_interval() -> float | None:
+    if bool(st.session_state.get("real_trade_on", False)):
+        return 0.35
     if is_live() or bool(st.session_state.get("always_auto_refresh", True)):
-        return int(st.session_state.get("sb_refresh_sec", 1))
+        return float(min(1, int(st.session_state.get("sb_refresh_sec", 1))))
     return None
 
 
@@ -2073,7 +2083,10 @@ def render_dashboard():
         try:
             with st.spinner("Fast-loading candles across CE and PE strikes..."):
                 drop_feed()
-                feed = DayFeed(DhanData(dhan_client_id, dhan_access_token), index_choice, scan_date, each_side, expiry_choice)
+                feed = DayFeed(
+                    DhanData(dhan_client_id, dhan_access_token, real_trade=bool(st.session_state.get("real_trade_on", False))),
+                    index_choice, scan_date, each_side, expiry_choice,
+                )
                 feed.load(load_contracts(index_choice))
         except Exception as e:
             err_str = str(e)
@@ -2087,6 +2100,7 @@ def render_dashboard():
         st.session_state["feed"], st.session_state["feed_signature"] = feed, signature
 
     live = is_live()
+    feed.data.real_trade = bool(st.session_state.get("real_trade_on", False))
     feed.set_range(price_min, price_max, live)
     rules = Rules(lot_size=feed.lot_size, **rule_values)
     current_cfg = {
@@ -2166,7 +2180,7 @@ def render_dashboard():
     log_title = "PAPER TRADE LOG" if active_mode == "PAPER" else "SIGNAL / REAL TRADE LOG"
     log_title += f" - {timeframe}-MIN CANDLES - {feed.expiry:%d %b} EXPIRY"
     iv = refresh_interval()
-    auto_tag = f"auto-refresh {iv}s ON (live market)" if (live and iv) else (f"auto-refresh {iv}s ON (always active)" if iv else "auto-refresh OFF")
+    auto_tag = f"auto-refresh {iv:g}s ON (live market)" if (live and iv) else (f"auto-refresh {iv:g}s ON (always active)" if iv else "auto-refresh OFF")
     age_txt = f" ({max(0, int((now_ist() - last_tick).total_seconds()))}s ago)" if (iv and last_tick) else ""
     day_state = f"LIVE • last tick {last_tick:%H:%M:%S}{age_txt}" if (live and last_tick) else f"SCAN DATE {scan_date:%d %b %Y} • TICK {last_tick:%H:%M:%S}{age_txt}"
     trail_meta = f"Trail ₹{int(rules.trail_trigger_profit)}->+₹{int(rules.trail_lock_profit)}" if rules.use_trailing_profit_lock else "Trail OFF"
