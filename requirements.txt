@@ -1,4 +1,5 @@
 streamlit>=1.52
 pandas
 dhanhq>=2.1
+requests>=2.31
 plotly
