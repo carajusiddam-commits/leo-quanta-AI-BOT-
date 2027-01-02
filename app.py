@@ -40,14 +40,11 @@ KEEP_SECONDS = 7 * 24 * 3600          # "Keep session active" lasts 7 days
 MAX_FAILS, LOCK_SECONDS = 5, 300      # 5 wrong tries -> wait 5 minutes
 IST = timezone(timedelta(hours=5, minutes=30))
 DEFAULT_TRUEIP_PROXY = "http://u1587_7f881963:ywlbWyRzOvlS4Jq8@ipv6-mumbai.trueip.in:11587"
-DAILY_PROFIT_TARGET = 20000.0
 MAX_TRADES_PER_DAY = 10
 MAX_CONSECUTIVE_SAME_SIDE = 5
 MAX_SIDE_SL_HITS = 5
 DEFAULT_TRAIL_TRIGGER_PROFIT = 7500.0
 DEFAULT_TRAIL_LOCK_PROFIT = 1500.0
-REAL_TRADE_WINDOW_START = dtime(9, 10)  # Active ONLY 5 min before 09:15 market open
-REAL_TRADE_WINDOW_END = dtime(9, 15)
 
 AUTH_CSS = """
 <style>
@@ -126,19 +123,13 @@ HERO_HTML = """
 FOOTER_HTML = """
 <div class="lq-footer">
   <b>TRADE LESS • WAIT MORE • PROTECT CAPITAL</b>
-  <span>LEO QUANTA | Intelligent Trading Ecosystem • © 2027 LEO QUANTA. All rights reserved.</span>
+  <span>LEO QUANTA | Intelligent Trading Ecosystem • © 2026 LEO QUANTA. All rights reserved.</span>
 </div>
 """
 
 
 def now_ist() -> datetime:
     return datetime.now(IST).replace(tzinfo=None)
-
-
-def is_real_trade_window_open(dt: datetime | None = None) -> bool:
-    """Real Trade option active ONLY 09:10:00 - 09:15:00 IST on weekdays (5 min before market open)."""
-    cur = dt or now_ist()
-    return cur.weekday() < 5 and REAL_TRADE_WINDOW_START <= cur.time() <= REAL_TRADE_WINDOW_END
 
 
 def welcome_card(badge: str, title: str, subtitle: str) -> str:
@@ -508,6 +499,7 @@ st.markdown(
     header[data-testid="stHeader"] { background: transparent !important; border-bottom: none !important; height: 1.6rem !important; }
     .block-container { padding-top: 0.75rem; padding-bottom: 2rem; max-width: 100%; }
 
+    /* Left Sidebar Matching Reference Image (#131b2e + Blue-to-Purple Active Pill + Rainbow Divider) */
     section[data-testid="stSidebar"] {
         background: #131b2e !important;
         border-right: 1px solid #1e293b !important;
@@ -556,6 +548,7 @@ st.markdown(
         border: none;
     }
 
+    /* Sidebar Navigation Rows (Active Blue -> Purple Gradient Pill) */
     .st-key-lq_nav_radio [data-testid="stRadio"] > div { gap: 5px; }
     .st-key-lq_nav_radio [data-testid="stRadio"] label > div:first-child {
         display: none !important;
@@ -585,6 +578,7 @@ st.markdown(
         font-size: 0.93rem;
     }
 
+    /* Sidebar Inputs, Expanders & Primary CTA */
     section[data-testid="stSidebar"] [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
     section[data-testid="stSidebar"] [data-testid="stNumberInput"] input,
     section[data-testid="stSidebar"] [data-testid="stTextInput"] input {
@@ -660,6 +654,7 @@ st.markdown(
         letter-spacing: 0.03em;
     }
 
+    /* Top Header & Pills */
     .lq-header { background: #FFFFFF; border: 1px solid var(--border-subtle); border-radius: 16px; padding: 12px 18px; margin-bottom: 10px;
         display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04); }
     .lq-title { font-size: 1.5rem; font-weight: 800; color: #0B1F4B; margin: 0; line-height: 1.15; }
@@ -674,10 +669,12 @@ st.markdown(
     .lq-pill.pink  { border-color: #FDA4AF; color: #9F1239; background: #FFF1F2; }
     .lq-subbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
 
+    /* Mode Toggle Cards */
     .mode-card { border-radius: 14px; padding: 11px 16px; border: 1px solid #CBD5E1; background: #F8FAFC; margin-bottom: 6px; color: #0F172A; font-size: 0.88rem; }
     .mode-card.paper-active { border-color: #7DD3FC; background: #F0F9FF; }
     .mode-card.real-active  { border-color: #6EE7B7; background: #ECFDF5; }
 
+    /* Soft Tinted Top Capital + Day Extremes + Live P&L Row (4 cards) */
     .cap-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 10px 0 12px 0; }
     @media (max-width: 1150px) { .cap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     .cap-card { border-radius: 14px; padding: 13px 15px; background: #FFFFFF; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
@@ -694,6 +691,7 @@ st.markdown(
     .cap-label { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #475569; }
     .cap-value { font-size: 1.36rem; font-weight: 800; font-family: 'JetBrains Mono', monospace; margin-top: 2px; line-height: 1.15; }
 
+    /* Soft Pastel KPI Row (5 cards) */
     .kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
     @media (max-width: 1100px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     .kpi-tile { border-radius: 14px; padding: 13px 15px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
@@ -710,6 +708,7 @@ st.markdown(
 
     .val-green { color: #047857; } .val-red { color: #B91C1C; } .val-blue { color: #1D4ED8; } .val-yellow { color: #B45309; } .val-purple { color: #6D28D9; }
 
+    /* Log Container + Royal Blue Table Header */
     .lq-log-shell { background: #FFFFFF; border: 1px solid var(--border-subtle); border-radius: 16px; padding: 16px 18px;
         box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04); margin-bottom: 14px; }
     .lq-log-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
@@ -745,10 +744,6 @@ st.markdown(
 # 1. LEO QUANTA RULES (Exact Pine Script v6 BUSINESSMAN — Smart Levels rules)
 # =============================================================================
 EPS = 1e-9
-INDEXES = {
-    "NIFTY": {"id": "13", "exchange": "NSE", "segment": "NSE_FNO", "step": 50, "lot": 65},
-    "SENSEX": {"id": "51", "exchange": "BSE", "segment": "BSE_FNO", "step": 100, "lot": 25},
-}
 
 
 class Candle(NamedTuple):
@@ -807,20 +802,17 @@ class Trade:
     exit_time: datetime | None = None
     pnl: float = 0.0
     trail_locked: bool = False
-    order_placed_time: datetime | None = None
 
     def row(self, live_ltp: float | None = None) -> dict:
         display_pnl = self.pnl
         if self.status == "OPEN" and live_ltp is not None and live_ltp > 0:
             display_pnl = (live_ltp - self.entry) * self.qty
-        order_ts = self.order_placed_time or self.entry_time
         return {
             "Strike": self.strike,
             "Type": self.side,
             "Mode": self.mode,
-            "Entry Time": f"{self.entry_time:%H:%M:%S}",
-            "Order Time": f"{order_ts:%H:%M:%S}",
-            "Exit Time": f"{self.exit_time:%H:%M:%S}" if self.exit_time else "-",
+            "Entry Time": f"{self.entry_time:%H:%M}",
+            "Exit Time": f"{self.exit_time:%H:%M}" if self.exit_time else "-",
             "Entry": round(self.entry, 2),
             "SL": round(self.stop, 2),
             "Target": round(self.target, 2),
@@ -1016,10 +1008,7 @@ def run_strike(candles: list, prev_day: tuple, rules: Rules, strike: str = "", s
                                 qty = lots * rules.lot_size
                                 target = cand_entry + rules.target_amount / qty
                                 tags = "MONEY CANDLE" if low_hammer else ""
-                                trade = Trade(
-                                    strike, side, "LQ 50%/Break", c.time, cand_entry,
-                                    cand_sl, target, lots, qty, tags=tags, order_placed_time=c.time,
-                                )
+                                trade = Trade(strike, side, "LQ 50%/Break", c.time, cand_entry, cand_sl, target, lots, qty, tags=tags)
                                 trades.append(trade)
                                 confirmed = True
                                 entry_count += 1
@@ -1087,30 +1076,6 @@ def apply_side_sl_block(chronological_trades: list, max_side_sl_hits: int) -> li
     return accepted
 
 
-def apply_daily_profit_target(trades: list[Trade], target_profit: float = DAILY_PROFIT_TARGET) -> tuple[list[Trade], bool]:
-    """Exits open trades and blocks further real trades once cumulative profit hits ₹20,000."""
-    cum_pnl = 0.0
-    reached = False
-    out: list[Trade] = []
-    for t in trades:
-        if reached:
-            break
-        if t.status == "OPEN" and cum_pnl + t.pnl >= target_profit - EPS:
-            t.status = "DAILY TARGET EXIT"
-            t.exit_time = now_ist()
-            t.pnl = max(0.0, target_profit - cum_pnl)
-            t.tags = _append_tag(t.tags, f"DAY ₹{int(target_profit)} CAP")
-            out.append(t)
-            reached = True
-            break
-        out.append(t)
-        cum_pnl += t.pnl
-        if cum_pnl >= target_profit - EPS:
-            reached = True
-            break
-    return out, reached
-
-
 def scan_day(strikes: dict, rules: Rules) -> list:
     found = []
     for label, (side, prev_day, candles, unfinished_from) in strikes.items():
@@ -1129,11 +1094,15 @@ def scan_day(strikes: dict, rules: Rules) -> list:
 
 
 # =============================================================================
-# 2. DHAN DATA + FAST PARALLEL LOADER + REAL ORDER EXECUTION + P&L SYNC
+# 2. DHAN DATA + FAST PARALLEL LOADER + REAL ORDER EXECUTION
 # =============================================================================
 SCRIP_URL = "https://images.dhan.co/api-data/api-scrip-master.csv"
 MARKET_OPEN, MARKET_CLOSE = dtime(9, 15), dtime(15, 30)
 AUTO_REFRESH_START = dtime(9, 14)
+INDEXES = {
+    "NIFTY": {"id": "13", "exchange": "NSE", "segment": "NSE_FNO", "step": 50},
+    "SENSEX": {"id": "51", "exchange": "BSE", "segment": "BSE_FNO", "step": 100},
+}
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -1147,13 +1116,12 @@ def load_contracts(index: str) -> pd.DataFrame:
             & (df["SEM_INSTRUMENT_NAME"] == "OPTIDX")
             & (df["SEM_TRADING_SYMBOL"].astype(str).str.startswith(f"{index}-")
                | df["SEM_CUSTOM_SYMBOL"].astype(str).str.startswith(f"{index} "))]
-    fixed_lot = int(INDEXES[index]["lot"])
     return pd.DataFrame({
         "id": df["SEM_SMST_SECURITY_ID"].astype(int),
         "expiry": pd.to_datetime(df["SEM_EXPIRY_DATE"]).dt.date,
         "strike": df["SEM_STRIKE_PRICE"].astype(float),
         "side": df["SEM_OPTION_TYPE"].astype(str),
-        "lot": fixed_lot,
+        "lot": df["SEM_LOT_UNITS"].astype(float).astype(int),
     }).reset_index(drop=True)
 
 
@@ -1221,7 +1189,7 @@ def place_real_buy(
     if not proxy_url:
         raise RuntimeError("TrueIP Proxy URL is empty.")
 
-    cid = correlation_id[:30] if correlation_id else f"LQ{int(now_ist().timestamp() * 1000)}"
+    cid = correlation_id[:30] if correlation_id else f"LQ{int(time.time() * 1000)}"
 
     if use_super_order:
         url = "https://api.dhan.co/v2/super/orders"
@@ -1258,72 +1226,6 @@ def place_real_buy(
         "price": 0.0,
     }
     return _post_dhan_order(std_url, std_payload, token, proxy_url)
-
-
-def fetch_dhan_realtime_pnl(client_id: str, token: str) -> float | None:
-    """Real-time total P&L (realized + unrealized) synced directly from Dhan positions."""
-    try:
-        res = dhanhq(DhanContext(client_id, token)).get_positions()
-        if not isinstance(res, dict) or res.get("status") != "success":
-            return None
-        rows = res.get("data") or []
-        if not rows:
-            return None
-        total = 0.0
-        for row in rows:
-            realized = float(row.get("realizedProfit") or 0.0)
-            unrealized = float(row.get("unrealizedProfit") or 0.0)
-            if realized != 0.0 or unrealized != 0.0:
-                total += realized + unrealized
-            else:
-                net_qty = float(row.get("netQty") or 0.0)
-                ltp = float(row.get("ltp") or row.get("lastPrice") or 0.0)
-                buy_avg = float(row.get("buyAvg") or 0.0)
-                sell_avg = float(row.get("sellAvg") or 0.0)
-                buy_qty = float(row.get("dayBuyQty") or 0.0)
-                sell_qty = float(row.get("daySellQty") or 0.0)
-                booked = (sell_avg - buy_avg) * min(buy_qty, sell_qty) if (buy_avg > 0 and sell_avg > 0) else 0.0
-                open_pnl = (
-                    ((ltp - buy_avg) * net_qty)
-                    if (net_qty > 0 and ltp > 0 and buy_avg > 0)
-                    else (((sell_avg - ltp) * abs(net_qty)) if (net_qty < 0 and ltp > 0 and sell_avg > 0) else 0.0)
-                )
-                total += booked + open_pnl
-        return round(total, 2)
-    except Exception:
-        return None
-
-
-def square_off_all_real_positions(client_id: str, token: str, proxy_url: str) -> list[str]:
-    """Exits all open Dhan positions immediately when ₹20,000 daily profit cap is reached."""
-    logs: list[str] = []
-    try:
-        api = dhanhq(DhanContext(client_id, token))
-        pos_res = api.get_positions()
-        positions = (pos_res.get("data") or []) if isinstance(pos_res, dict) else []
-        for p in positions:
-            net_qty = int(p.get("netQty") or 0)
-            if net_qty == 0:
-                continue
-            txn = "SELL" if net_qty > 0 else "BUY"
-            payload = {
-                "dhanClientId": str(client_id),
-                "correlationId": f"LQEXIT{int(now_ist().timestamp() * 1000)}"[:30],
-                "transactionType": txn,
-                "exchangeSegment": str(p.get("exchangeSegment") or "NSE_FNO"),
-                "productType": str(p.get("productType") or "INTRADAY"),
-                "orderType": "MARKET",
-                "validity": "DAY",
-                "securityId": str(p.get("securityId") or ""),
-                "quantity": abs(net_qty),
-                "price": 0.0,
-            }
-            r = _post_dhan_order("https://api.dhan.co/v2/orders", payload, token, proxy_url)
-            ok = isinstance(r, dict) and (r.get("orderId") or r.get("status") == "success")
-            logs.append(f"{now_ist():%H:%M:%S} EXIT ALL ({txn} {abs(net_qty)}): {'SQUARED OFF' if ok else dhan_error(r)}")
-    except Exception as e:
-        logs.append(f"{now_ist():%H:%M:%S} EXIT ALL ERROR: {e}")
-    return logs
 
 
 @st.cache_resource
@@ -1448,7 +1350,7 @@ class DayFeed:
                          & contracts["strike"].between(atm - self.each_side * step, atm + self.each_side * step)]
         if near.empty:
             raise RuntimeError(f"No {self.index} strikes near {atm} for expiry {self.expiry:%d %b %Y}.")
-        self.lot_size = int(info["lot"])
+        self.lot_size = int(near["lot"].iloc[0])
 
         rows = list(near.sort_values(["strike", "side"]).itertuples())
         asked = now_ist()
@@ -1546,7 +1448,7 @@ class DayFeed:
 
 
 class LiveRefreshWorker:
-    """Runs silently every 1.0s in a background thread to sync ticks, Dhan P&L, and orders."""
+    """Runs silently in a background thread so live ticks and worker heartbeats stay current."""
 
     def __init__(
         self,
@@ -1568,18 +1470,8 @@ class LiveRefreshWorker:
         self._thread: threading.Thread | None = None
         self.placed_real_keys: set[tuple[str, str, str]] = set()
         self.order_events: list[str] = []
-        self.daily_cap_hit: bool = False
-        self.dhan_live_pnl: float | None = None
         self._latest_cfg: dict | None = None
-        self.snapshot: dict = {
-            "trades": [],
-            "view": {},
-            "prices": {},
-            "updated_at": None,
-            "error": "",
-            "dhan_pnl": None,
-            "daily_cap_hit": False,
-        }
+        self.snapshot: dict = {"trades": [], "view": {}, "prices": {}, "updated_at": None, "error": ""}
 
     def update_config(self, cfg: dict):
         with self._lock:
@@ -1617,8 +1509,6 @@ class LiveRefreshWorker:
                 "updated_at": self.snapshot["updated_at"],
                 "error": self.snapshot["error"],
                 "order_events": list(self.order_events[-30:]),
-                "dhan_pnl": self.snapshot["dhan_pnl"],
-                "daily_cap_hit": self.snapshot["daily_cap_hit"],
             }
 
     def _is_market_live(self) -> bool:
@@ -1630,19 +1520,20 @@ class LiveRefreshWorker:
         done_minute = None
         next_quote = 0.0
         while not self._stop.is_set():
-            cycle_start = time.monotonic()
             now = now_ist()
             minute = now.replace(second=0, microsecond=0)
             live_now = self._is_market_live()
+            real_active = False
             try:
                 cfg = self._safe_cfg()
                 if not cfg:
                     self._stop.wait(1.0)
                     continue
 
-                real_active = bool(cfg.get("real_trade_on", False)) and not self.daily_cap_hit
-                proxy_url = (cfg.get("proxy_url") or "").strip()
+                real_active = bool(cfg.get("real_trade_on", False))
                 self.feed.data.real_trade = real_active
+                quote_gap = 1.0
+                loop_wait = 1.0
 
                 if live_now and minute != done_minute and now.second >= 2:
                     with self.feed._lock:
@@ -1650,7 +1541,7 @@ class LiveRefreshWorker:
                     queue = sorted(ids_snapshot, key=self.feed._distance)
                     done_minute = minute
                 if live_now and time.monotonic() >= next_quote:
-                    next_quote = time.monotonic() + 1.0
+                    next_quote = time.monotonic() + quote_gap
                     self.feed._update_prices()
                 if live_now and queue:
                     self.feed._update_candles(queue.pop(0))
@@ -1658,26 +1549,10 @@ class LiveRefreshWorker:
                 view = self.feed.day_view(cfg["timeframe"])
                 trades = self.scan_fn(view, cfg["rules"])
 
-                synced_pnl = fetch_dhan_realtime_pnl(self.client_id, self.access_token) if live_now else None
-                if synced_pnl is not None:
-                    self.dhan_live_pnl = synced_pnl
-
-                app_pnl = sum(float(getattr(t, "pnl", 0.0)) for t in trades)
-                effective_pnl = synced_pnl if synced_pnl is not None else app_pnl
-
-                if live_now and not self.daily_cap_hit and effective_pnl >= DAILY_PROFIT_TARGET:
-                    self.daily_cap_hit = True
-                    exit_logs = square_off_all_real_positions(self.client_id, self.access_token, proxy_url)
-                    with self._lock:
-                        self.order_events.append(
-                            f"{now_ist():%H:%M:%S} DAILY CAP ₹{int(DAILY_PROFIT_TARGET)} REACHED (P&L ₹{effective_pnl:,.2f}) — REAL TRADE CLOSED FOR TODAY"
-                        )
-                        self.order_events.extend(exit_logs)
-
-                if real_active and live_now and not self.daily_cap_hit:
+                if real_active and live_now:
                     self._dispatch_real_orders(
                         trades,
-                        proxy_url,
+                        (cfg.get("proxy_url") or "").strip(),
                         bool(cfg.get("use_super_order", True)),
                         int(getattr(cfg["rules"], "max_trades_per_day", MAX_TRADES_PER_DAY)),
                     )
@@ -1688,18 +1563,15 @@ class LiveRefreshWorker:
                     self.snapshot["prices"] = dict(self.feed.price)
                     self.snapshot["updated_at"] = now
                     self.snapshot["error"] = ""
-                    self.snapshot["dhan_pnl"] = synced_pnl
-                    self.snapshot["daily_cap_hit"] = self.daily_cap_hit
             except Exception as e:
                 with self._lock:
                     self.snapshot["error"] = str(e)
-            elapsed = time.monotonic() - cycle_start
-            self._stop.wait(max(0.05, 1.0 - elapsed))
+            self._stop.wait(loop_wait)
 
     def _dispatch_real_orders(self, trades: list, proxy_url: str, use_super_order: bool, max_daily: int = MAX_TRADES_PER_DAY):
         day_str = self.scan_date.isoformat()
         for t in trades:
-            order_key = (day_str, t.strike, f"{t.entry_time:%H:%M:%S}")
+            order_key = (day_str, t.strike, f"{t.entry_time:%H:%M}")
             if t.status != "OPEN":
                 continue
             with self._lock:
@@ -1717,9 +1589,7 @@ class LiveRefreshWorker:
                     self.order_events.append(f"{now_ist():%H:%M:%S} BLOCKED: {t.strike} — TrueIP Proxy URL is empty")
                 continue
             try:
-                placed_at = now_ist()
-                t.order_placed_time = placed_at
-                corr_id = f"LQ_{t.strike.replace(' ', '')}_{placed_at:%H%M%S}"
+                corr_id = f"LQ_{t.strike.replace(' ', '')}_{t.entry_time:%H%M}"
                 res = place_real_buy(
                     client_id=self.client_id,
                     token=self.access_token,
@@ -1736,11 +1606,11 @@ class LiveRefreshWorker:
                 if isinstance(res, dict) and (res.get("orderId") or res.get("status") == "success"):
                     with self._lock:
                         self.placed_real_keys.add(order_key)
-                    msg = f"{placed_at:%H:%M:%S} SENT: {t.strike} x {t.qty} @ ₹{t.entry:.2f} (Entry {t.entry_time:%H:%M:%S}) | ID: {res.get('orderId', 'OK')}"
+                    msg = f"{now_ist():%H:%M:%S} SENT: {t.strike} x {t.qty} @ ₹{t.entry:.2f} | ID: {res.get('orderId', 'OK')}"
                 else:
                     with self._lock:
                         self.placed_real_keys.add(order_key)
-                    msg = f"{placed_at:%H:%M:%S} REJECTED: {t.strike} — {dhan_error(res)}"
+                    msg = f"{now_ist():%H:%M:%S} REJECTED: {t.strike} — {dhan_error(res)}"
             except Exception as e:
                 msg = f"{now_ist():%H:%M:%S} ERROR (retry): {t.strike} — {e}"
             with self._lock:
@@ -1748,7 +1618,7 @@ class LiveRefreshWorker:
 
 
 # =============================================================================
-# 3. MARKET STATUS + WINDOW-GATED REAL TRADE & DAILY CAP LOCK
+# 3. MARKET STATUS + MUTUALLY EXCLUSIVE MODE STATE
 # =============================================================================
 def market_badge() -> tuple[str, str]:
     now = now_ist()
@@ -1762,15 +1632,9 @@ def market_badge() -> tuple[str, str]:
 
 st.session_state.setdefault("paper_trade_on", True)
 st.session_state.setdefault("real_trade_on", False)
-st.session_state.setdefault("daily_cap_locked_today", False)
 st.session_state.setdefault("trueip_proxy_url", DEFAULT_TRUEIP_PROXY)
 st.session_state.setdefault("lq_nav", "Dashboard")
 st.session_state.setdefault("always_auto_refresh", True)
-
-if not is_real_trade_window_open() or bool(st.session_state.get("daily_cap_locked_today", False)):
-    if st.session_state.get("real_trade_on"):
-        st.session_state["real_trade_on"] = False
-        st.session_state["paper_trade_on"] = True
 
 
 def on_paper_toggle():
@@ -1780,11 +1644,7 @@ def on_paper_toggle():
 
 def on_real_toggle():
     if st.session_state.get("real_trade_on"):
-        if not is_real_trade_window_open() or bool(st.session_state.get("daily_cap_locked_today", False)):
-            st.session_state["real_trade_on"] = False
-            st.session_state["paper_trade_on"] = True
-        else:
-            st.session_state["paper_trade_on"] = False
+        st.session_state["paper_trade_on"] = False
 
 
 # =============================================================================
@@ -1822,7 +1682,7 @@ def render_trade_log_html(df: pd.DataFrame):
         pnl = float(r.get("P&L (₹)", 0))
         ltp_val = r.get("LTP", "-")
         ltp_str = f"₹{float(ltp_val):,.2f}" if isinstance(ltp_val, (int, float)) else str(ltp_val)
-        if status in ("TARGET HIT", "DAILY TARGET EXIT"):
+        if status == "TARGET HIT":
             row_cls, st_cls = "row-target", "chip-target"
         elif status == "TRAIL LOCK HIT":
             row_cls, st_cls = "row-trail", "chip-trail"
@@ -1843,16 +1703,16 @@ def render_trade_log_html(df: pd.DataFrame):
         rows.append(
             f"<tr class='{row_cls}'><td><b>{r.get('Strike','')}</b>{tag_badges}</td>"
             f"<td><span class='chip {type_cls}'>{opt_type}</span></td>"
-            f"<td>{r.get('Mode','')}</td><td>{r.get('Entry Time','')}</td><td>{r.get('Order Time','')}</td>"
-            f"<td>{r.get('Exit Time','')}</td><td>₹{float(r.get('Entry',0)):,.2f}</td>"
-            f"<td>₹{float(r.get('SL',0)):,.2f}</td><td>₹{float(r.get('Target',0)):,.2f}</td>"
-            f"<td>{ltp_str}</td><td>{int(r.get('Lots',0))}</td><td>{int(r.get('Qty',0))}</td>"
+            f"<td>{r.get('Mode','')}</td><td>{r.get('Entry Time','')}</td><td>{r.get('Exit Time','')}</td>"
+            f"<td>₹{float(r.get('Entry',0)):,.2f}</td><td>₹{float(r.get('SL',0)):,.2f}</td>"
+            f"<td>₹{float(r.get('Target',0)):,.2f}</td><td>{ltp_str}</td>"
+            f"<td>{int(r.get('Lots',0))}</td><td>{int(r.get('Qty',0))}</td>"
             f"<td><span class='chip {st_cls}'>{status}</span></td>"
             f"<td class='{pnl_cls}'>{pnl_str}</td></tr>"
         )
     st.markdown(
         "<div class='lq-table-wrap'><table class='lq-table'><thead><tr>"
-        "<th>Strike</th><th>Opt</th><th>Mode</th><th>Entry Time</th><th>Order Time</th><th>Exit Time</th>"
+        "<th>Strike</th><th>Opt</th><th>Mode</th><th>Entry Time</th><th>Exit Time</th>"
         "<th>Entry</th><th>SL</th><th>Target</th><th>LTP</th><th>Lots</th><th>Qty</th><th>Status</th><th>P&amp;L</th>"
         "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>",
         unsafe_allow_html=True,
@@ -1862,7 +1722,7 @@ def render_trade_log_html(df: pd.DataFrame):
 # =============================================================================
 # 5. SIDEBAR NAVIGATION + SCAN SETUP + RULES
 # =============================================================================
-@st.cache_data(ttl=5, show_spinner=False)
+@st.cache_data(ttl=15, show_spinner=False)
 def fund_limits(client_id, token):
     try:
         data = dhanhq(DhanContext(client_id, token)).get_fund_limits().get("data") or {}
@@ -1871,7 +1731,7 @@ def fund_limits(client_id, token):
         return None
 
 
-@st.cache_data(ttl=2, show_spinner=False)
+@st.cache_data(ttl=5, show_spinner=False)
 def order_book(client_id, token):
     try:
         res = dhanhq(DhanContext(client_id, token)).get_order_list()
@@ -1954,8 +1814,8 @@ with st.sidebar:
             on_change=on_scan_param_change,
         )
     timeframe = st.selectbox("Candle (min)", [1, 2, 3, 5], index=0, key="sb_tf")
-    always_auto_refresh = st.checkbox("Always Auto-Refresh (1s Clock + UI)", value=True, key="always_auto_refresh")
-    refresh_sec = st.selectbox("Auto-Refresh Interval (sec)", [1], index=0, key="sb_refresh_sec")
+    always_auto_refresh = st.checkbox("Always Auto-Refresh (Clock + UI)", key="always_auto_refresh")
+    refresh_sec = st.selectbox("Auto-Refresh Interval (sec)", [1, 2, 5], index=0, key="sb_refresh_sec")
     run_scanner_clicked = st.button("▶  Run Scanner", key="lq_run_scanner", width="stretch")
     if run_scanner_clicked:
         on_scan_param_change()
@@ -2001,7 +1861,7 @@ with st.sidebar:
         use_fifty_pct_rule = st.checkbox("Apply 50% Lower-Candle Range Rule", value=True)
         risk_per_trade = st.number_input("Risk Per Trade (₹)", value=2500, step=500)
         target_amount = st.number_input("Target Profit (₹)", value=10000, step=500)
-        max_trades_per_day = st.number_input("Max Trades Per Day (Paper up to 10)", min_value=1, max_value=10, value=MAX_TRADES_PER_DAY, step=1)
+        max_trades_per_day = st.number_input("Max Trades Per Day", min_value=1, max_value=50, value=MAX_TRADES_PER_DAY, step=1)
         max_consecutive_same_side = st.number_input(
             "Max Consecutive Same-Side Entries",
             min_value=1,
@@ -2039,7 +1899,7 @@ with st.sidebar:
         st.button("Logout", on_click=logout, width="stretch")
 
     st.markdown(
-        '<div class="lq-sb-ver">v2.9.0 &nbsp;|&nbsp; Quantitative Terminal</div>',
+        '<div class="lq-sb-ver">v2.8.0 &nbsp;|&nbsp; Quantitative Terminal</div>',
         unsafe_allow_html=True,
     )
 
@@ -2069,7 +1929,7 @@ rule_values = dict(
 )
 
 # =============================================================================
-# 6. HEADER + REAL-TIME P&L PILL + WINDOW-GATED MODE TOGGLES
+# 6. HEADER + SINGLE-SOURCE LIVE P&L PILL + MODE TOGGLES
 # =============================================================================
 real_on_now = bool(st.session_state.get("real_trade_on", False))
 paper_on_now = bool(st.session_state.get("paper_trade_on", True))
@@ -2079,13 +1939,22 @@ mode_color = {"REAL": "green", "PAPER": "green", "OFF": "yellow"}[active_mode]
 mkt_label, mkt_color = market_badge()
 
 
+def is_after_914_today() -> bool:
+    now = now_ist()
+    return scan_date == now.date() and now.weekday() < 5 and now.time() >= AUTO_REFRESH_START
+
+
 def is_live() -> bool:
     now = now_ist()
     return scan_date == now.date() and now.weekday() < 5 and MARKET_OPEN <= now.time() <= dtime(15, 31)
 
 
-def refresh_interval() -> float:
-    return 1.0
+def refresh_interval() -> float | None:
+    if bool(st.session_state.get("real_trade_on", False)):
+        return 1.0
+    if is_live() or bool(st.session_state.get("always_auto_refresh", True)):
+        return 1.0
+    return None
 
 
 def format_inr_signed(val: float) -> str:
@@ -2101,13 +1970,13 @@ st.markdown(
     <div class="lq-header">
         <div>
             <p class="lq-title">LEO QUANTA ⚡</p>
-            <p class="lq-subtitle">LIVE DHANHQ / NSE &amp; BSE SCANNER</p>
+            <p class="lq-subtitle">LIVE DHANHQ / NSE SCANNER</p>
         </div>
         <div class="lq-badges-row">
             <span class="lq-pill {mode_color}">🎓 {mode_label}</span>
             <span class="lq-pill green">🔗 DHAN: CONNECTED</span>
             <span class="lq-pill {mkt_color}">📅 {mkt_label}</span>
-            <span class="lq-pill blue">{index_choice} (Lot {INDEXES[index_choice]['lot']}) ⌄</span>
+            <span class="lq-pill blue">{index_choice} ⌄</span>
         </div>
     </div>
     """,
@@ -2122,14 +1991,11 @@ def render_status_bar():
     age_txt = f"{max(0, int((now - last_tick).total_seconds()))}s ago" if last_tick else ("LIVE" if is_live() else "ACTIVE")
     total_pnl = float(st.session_state.get("single_source_pnl", 0.0))
     pnl_pill_cls = "green" if total_pnl >= 0 else "pink"
-    win_pill = "green" if is_real_trade_window_open(now) else "yellow"
-    win_txt = "REAL WINDOW: OPEN (09:10-09:15)" if is_real_trade_window_open(now) else "REAL WINDOW: LOCKED"
     st.markdown(
         f'<div class="lq-subbar">'
         f'<span class="lq-pill blue">🕒 IST: {now:%H:%M:%S}</span>'
-        f'<span class="lq-pill">📡 TICK: {age_txt} (1s)</span>'
-        f'<span class="lq-pill {win_pill}">⏱ {win_txt}</span>'
-        f'<span class="lq-pill {pnl_pill_cls}">📈 DHAN / APP P&amp;L: {format_inr_signed(total_pnl)}</span>'
+        f'<span class="lq-pill">📡 TICK: {age_txt}</span>'
+        f'<span class="lq-pill {pnl_pill_cls}">📈 LIVE P&amp;L: {format_inr_signed(total_pnl)}</span>'
         f'</div>',
         unsafe_allow_html=True,
     )
@@ -2142,28 +2008,15 @@ if tok_info["status"] == "expired":
 elif tok_info["status"] == "expiring_soon":
     st.warning(f"⏳ {tok_info['message']}")
 
-if bool(st.session_state.get("daily_cap_locked_today", False)):
-    st.success(
-        f"🎯 Daily Profit Cap ₹{int(DAILY_PROFIT_TARGET):,} reached! All open real positions exited & Real Trade is closed for today. Paper Trading remains active up to {MAX_TRADES_PER_DAY} trades."
-    )
-
-real_window_ok = is_real_trade_window_open() and not bool(st.session_state.get("daily_cap_locked_today", False))
 m_left, m_right = st.columns(2)
 with m_left:
     p_cls = "mode-card paper-active" if paper_on_now else "mode-card"
-    st.markdown(f'<div class="{p_cls}">✈ <b>PAPER TRADE</b> — Up to {MAX_TRADES_PER_DAY} trades/day • Turning ON auto-turns Real OFF</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="{p_cls}">✈ <b>PAPER TRADE</b> — Turning ON auto-turns Real OFF</div>', unsafe_allow_html=True)
     st.toggle("ON PAPER TRADE", key="paper_trade_on", on_change=on_paper_toggle)
 with m_right:
     r_cls = "mode-card real-active" if real_on_now else "mode-card"
-    win_status_note = "Active 09:10–09:15 IST only" if real_window_ok else "Disabled outside 09:10–09:15 IST or cap hit"
-    st.markdown(f'<div class="{r_cls}">❖ <b>REAL TRADE (DhanHQ)</b> — {win_status_note}</div>', unsafe_allow_html=True)
-    st.toggle(
-        "ON REAL TRADE",
-        key="real_trade_on",
-        on_change=on_real_toggle,
-        disabled=not real_window_ok,
-        help="Active ONLY 5 minutes before market open (09:10:00 - 09:15:00 IST). Closes for the day at ₹20,000 profit.",
-    )
+    st.markdown(f'<div class="{r_cls}">❖ <b>REAL TRADE (DhanHQ NSE)</b> — Turning ON auto-turns Paper OFF</div>', unsafe_allow_html=True)
+    st.toggle("ON REAL TRADE", key="real_trade_on", on_change=on_real_toggle)
 if active_mode == "REAL":
     st.error("REAL TRADE ACTIVE: Live orders will be sent to DhanHQ through your TrueIP IPv6 proxy.")
 
@@ -2209,7 +2062,7 @@ def compute_intraday_pnl_extremes(day_trades: list, view: dict, live_total_pnl: 
 
 
 # =============================================================================
-# 8. DASHBOARD PANEL (1-second refresh + real-time Dhan P&L sync)
+# 8. DASHBOARD PANEL (Instant date updates + always-on clock & auto-refresh)
 # =============================================================================
 @st.fragment(run_every=refresh_interval())
 def render_dashboard():
@@ -2237,7 +2090,7 @@ def render_dashboard():
             <div class="cap-card tint-green"><div class="cap-icon ic-green">👛</div><div><div class="cap-label">Available Capital (Dhan)</div><div class="cap-value val-green">₹{funds[0]:,.2f}</div></div></div>
             <div class="cap-card tint-green"><div class="cap-icon ic-green">🚀</div><div><div class="cap-label">Today Highest Profit</div><div class="cap-value val-green">{format_inr_signed(day_high)}</div></div></div>
             <div class="cap-card tint-amber"><div class="cap-icon ic-amber">📉</div><div><div class="cap-label">Today Highest Loss</div><div class="cap-value {low_color_cls}">{format_inr_signed(day_low)}</div></div></div>
-            <div class="cap-card tint-violet"><div class="cap-icon ic-violet">📈</div><div><div class="cap-label">Total P&amp;L (Dhan Sync)</div><div class="cap-value {pnl_color_cls}">{format_inr_signed(live_total_pnl)}</div></div></div>
+            <div class="cap-card tint-violet"><div class="cap-icon ic-violet">📈</div><div><div class="cap-label">Total P&amp;L (Live)</div><div class="cap-value {pnl_color_cls}">{format_inr_signed(live_total_pnl)}</div></div></div>
             </div>""",
             unsafe_allow_html=True,
         )
@@ -2247,7 +2100,7 @@ def render_dashboard():
     now = now_ist()
     if scan_date.weekday() >= 5:
         st.session_state["last_tick"] = now
-        st.warning("Market is closed on Saturday and Sunday. Select a trading day.")
+        st.warning("NSE is closed on Saturday and Sunday. Select a trading day.")
         return
     if scan_date > now.date():
         st.session_state["last_tick"] = now
@@ -2255,7 +2108,8 @@ def render_dashboard():
         return
     if scan_date == now.date() and now.time() < MARKET_OPEN:
         st.session_state["last_tick"] = now
-        st.info(f"Waiting for market open (09:15 IST). Time now: {now:%H:%M:%S} • 1s auto-refresh active")
+        auto_note = "Auto-refresh active (live clock + UI ticking)." if refresh_interval() else "Auto-refresh paused."
+        st.info(f"Waiting for the first candle. Strikes are selected at 9:16. Time now: {now:%H:%M:%S} • {auto_note}")
         return
 
     signature = (dhan_client_id, dhan_access_token, index_choice, scan_date, each_side, expiry_choice)
@@ -2287,11 +2141,9 @@ def render_dashboard():
         st.session_state["feed"], st.session_state["feed_signature"] = feed, signature
 
     live = is_live()
-    effective_lot = int(INDEXES[index_choice]["lot"])
-    feed.lot_size = effective_lot
-    feed.data.real_trade = bool(st.session_state.get("real_trade_on", False)) and not bool(st.session_state.get("daily_cap_locked_today", False))
+    feed.data.real_trade = bool(st.session_state.get("real_trade_on", False))
     feed.set_range(price_min, price_max, live)
-    rules = Rules(lot_size=effective_lot, **rule_values)
+    rules = Rules(lot_size=feed.lot_size, **rule_values)
     current_cfg = {
         "timeframe": timeframe,
         "rules": rules,
@@ -2323,12 +2175,10 @@ def render_dashboard():
 
     snap = worker.get_snapshot()
     view = snap["view"] or feed.day_view(timeframe)
-    raw_trades = snap["trades"] if snap["view"] else scan_day(view, rules)
-    day_trades, cap_reached_in_trades = apply_daily_profit_target(raw_trades, DAILY_PROFIT_TARGET)
-
+    day_trades = snap["trades"] if snap["view"] else scan_day(view, rules)
     with feed._lock:
         live_prices = {**dict(feed.price), **dict(snap["prices"] or {})}
-    last_tick = now
+    last_tick = now if refresh_interval() else (snap["updated_at"] or feed.updated_at or now)
     st.session_state["last_tick"] = last_tick
 
     if snap.get("error"):
@@ -2348,20 +2198,11 @@ def render_dashboard():
 
     trades = pd.DataFrame(trade_rows)
     status_col = trades["Status"] if not trades.empty else pd.Series(dtype=str)
-    t_cnt = int(status_col.isin(["TARGET HIT", "TRAIL LOCK HIT", "DAILY TARGET EXIT"]).sum())
+    t_cnt = int(status_col.isin(["TARGET HIT", "TRAIL LOCK HIT"]).sum())
     s_cnt = int((status_col == "SL HIT").sum())
     o_cnt = int((status_col == "OPEN").sum())
-
-    dhan_pnl = snap.get("dhan_pnl")
-    app_pnl = float(trades["P&L (₹)"].sum()) if not trades.empty else 0.0
-    computed_total_pnl = float(dhan_pnl) if dhan_pnl is not None else app_pnl
+    computed_total_pnl = float(trades["P&L (₹)"].sum()) if not trades.empty else 0.0
     st.session_state["single_source_pnl"] = computed_total_pnl
-
-    if snap.get("daily_cap_hit") or cap_reached_in_trades or computed_total_pnl >= DAILY_PROFIT_TARGET:
-        st.session_state["daily_cap_locked_today"] = True
-        st.session_state["real_trade_on"] = False
-        st.session_state["paper_trade_on"] = True
-
     calc_high, calc_low = compute_intraday_pnl_extremes(day_trades, view, computed_total_pnl)
     _render_cap_grid(computed_total_pnl, calc_high, calc_low)
     win = t_cnt / (t_cnt + s_cnt) * 100 if t_cnt + s_cnt else 0.0
@@ -2379,11 +2220,12 @@ def render_dashboard():
 
     log_title = "PAPER TRADE LOG" if active_mode == "PAPER" else "SIGNAL / REAL TRADE LOG"
     log_title += f" - {timeframe}-MIN CANDLES - {feed.expiry:%d %b} EXPIRY"
-    auto_tag = "auto-refresh 1s ON"
-    age_txt = f" ({max(0, int((now_ist() - last_tick).total_seconds()))}s ago)"
-    day_state = f"LIVE • last tick {last_tick:%H:%M:%S}{age_txt}" if live else f"SCAN DATE {scan_date:%d %b %Y} • TICK {last_tick:%H:%M:%S}{age_txt}"
+    iv = refresh_interval()
+    auto_tag = f"auto-refresh {iv:g}s ON (live market)" if (live and iv) else (f"auto-refresh {iv:g}s ON (always active)" if iv else "auto-refresh OFF")
+    age_txt = f" ({max(0, int((now_ist() - last_tick).total_seconds()))}s ago)" if (iv and last_tick) else ""
+    day_state = f"LIVE • last tick {last_tick:%H:%M:%S}{age_txt}" if (live and last_tick) else f"SCAN DATE {scan_date:%d %b %Y} • TICK {last_tick:%H:%M:%S}{age_txt}"
     trail_meta = f"Trail ₹{int(rules.trail_trigger_profit)}->+₹{int(rules.trail_lock_profit)}" if rules.use_trailing_profit_lock else "Trail OFF"
-    meta_text = f"{day_state} • {auto_tag} • Expiry {feed.expiry:%d %b %Y} • Lot {effective_lot} • {timeframe}-min candles • {trail_meta} • Cap ₹{int(DAILY_PROFIT_TARGET)} • Max {rules.max_trades_per_day}/day"
+    meta_text = f"{day_state} • {auto_tag} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • {timeframe}-min candles • {trail_meta} • Max {rules.max_trades_per_day}/day"
 
     st.markdown('<div class="lq-log-shell">', unsafe_allow_html=True)
     hdr_col, btn_col = st.columns([6.5, 0.6])
@@ -2407,7 +2249,7 @@ def render_dashboard():
     st.markdown("</div>", unsafe_allow_html=True)
 
     if snap.get("order_events"):
-        st.markdown('<div class="lq-section-header"><span class="lq-section-title">📡 Backend Order &amp; ₹20,000 Cap Log</span></div>', unsafe_allow_html=True)
+        st.markdown('<div class="lq-section-header"><span class="lq-section-title">📡 Backend Order Dispatch Log</span></div>', unsafe_allow_html=True)
         for ev in snap["order_events"]:
             st.code(ev, language=None)
 
@@ -2420,4 +2262,40 @@ def render_dashboard():
             st.caption(f"All signals of {pick}, expiry {feed.expiry:%d %b %Y}.")
             if own:
                 own_ltp = live_prices.get(pick, bars[-1].close if bars else None)
-                render_trade_log_html(pd.DataFrame
+                render_trade_log_html(pd.DataFrame([t.row(live_ltp=own_ltp) for t in own]))
+            else:
+                st.info("No entry on this strike.")
+            st.caption("Levels: " + "  •  ".join(f"{name} {value:.2f}" for name, value in levels(*prev).items()))
+
+        rows = []
+        for label, (side, prev, bars, _) in view.items():
+            mine = trades[trades["Strike"] == label] if not trades.empty else trades
+            in_range = any(b.low <= price_max and b.high >= price_min for b in bars)
+            if not (in_range or len(mine)):
+                continue
+            rows.append({
+                "Strike": label,
+                "Type": side,
+                "9:15 Price (₹)": bars[0].open,
+                "Last Price (₹)": live_prices.get(label, bars[-1].close),
+                "Entries": len(mine),
+                "Target Hit": int(mine["Status"].isin(["TARGET HIT", "TRAIL LOCK HIT"]).sum()) if len(mine) else 0,
+                "SL Hit": int((mine["Status"] == "SL HIT").sum()) if len(mine) else 0,
+                "Net P&L (₹)": float(mine["P&L (₹)"].sum()) if len(mine) else 0.0,
+            })
+        st.markdown(f'<div class="lq-section-header"><span class="lq-section-title">🎯 Strikes that traded in ₹{price_min}-{price_max} (CE + PE)</span></div>', unsafe_allow_html=True)
+        if rows:
+            render_strike_table_html(pd.DataFrame(rows).sort_values("Strike"))
+        else:
+            st.info("No strike has traded in your price range.")
+
+    if active_mode == "REAL":
+        st.markdown('<div class="lq-section-header"><span class="lq-section-title">📘 Live DhanHQ Order Book</span></div>', unsafe_allow_html=True)
+        book = order_book(dhan_client_id, dhan_access_token)
+        if book:
+            st.dataframe(pd.DataFrame(book), hide_index=True, width="stretch")
+        else:
+            st.info("No orders in your DhanHQ order book today.")
+
+
+render_dashboard()
